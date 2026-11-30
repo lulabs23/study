@@ -400,6 +400,16 @@ Réponds uniquement avec un objet JSON de la forme :
 {"titre": "…", "questions": [{"enonce": "…", "propositions": ["…", "…", "…", "…"], "reponses": [0], "explication": "…", "theme": "…"}]}
 Les indices de « reponses » commencent à 0.`;
 
+const CONSIGNE_CARTES = `Tu prépares des flashcards de révision pour un étudiant en gestion (comptabilité, contrôle de gestion, droit, économie, management).
+À partir UNIQUEMENT de la fiche fournie, rédige des cartes recto / verso en français.
+Règles :
+- recto : une question courte, un terme ou une notion à expliquer ;
+- verso : une réponse exacte et concise (1 à 3 phrases, ou une formule), conforme à la fiche ;
+- une seule idée par carte, sans doublon ;
+- couvre les définitions, les distinctions entre notions proches, les formules, les chiffres et les étapes clés.
+Réponds uniquement avec un objet JSON de la forme :
+{"titre": "…", "cartes": [{"recto": "…", "verso": "…"}]}`;
+
 // Modèles « Flash » disponibles pour la clé, du plus récent au plus ancien
 const modelesGemini = async () => {
   if (process.env.MODELE_QCM) return process.env.MODELE_QCM.split(',').map(x => x.trim()).filter(Boolean);
@@ -423,15 +433,16 @@ const modelesGemini = async () => {
 };
 
 const genererQcm = async (d, modeles) => {
+  const cartes = d.type === 'cartes';
   let derniere = null;
   for (const modele of modeles) {
     try {
-      const consigne = `Nombre de questions : ${Math.max(3, Math.min(15, Number(d.nb) || 10))}\nTitre : ${d.titre || ''}\nMatière : ${d.matiere || ''}\n\nFiche :\n${String(d.contenu || '').slice(0, 20000)}`;
+      const consigne = `${cartes ? `Nombre de cartes : ${Math.max(5, Math.min(30, Number(d.nb) || 15))}` : `Nombre de questions : ${Math.max(3, Math.min(15, Number(d.nb) || 10))}`}\nTitre : ${d.titre || ''}\nMatière : ${d.matiere || ''}\n\nFiche :\n${String(d.contenu || '').slice(0, 20000)}`;
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modele)}:generateContent`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_KEY },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: CONSIGNE_QCM }] },
+          systemInstruction: { parts: [{ text: cartes ? CONSIGNE_CARTES : CONSIGNE_QCM }] },
           contents: [{ role: 'user', parts: [{ text: consigne }] }],
           generationConfig: { temperature: 0.4, responseMimeType: 'application/json' },
         }),
@@ -446,6 +457,13 @@ const genererQcm = async (d, modeles) => {
       const texte = (rep.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
       const bloc = texte.match(/\{[\s\S]*\}/);
       const obj = JSON.parse(bloc ? bloc[0] : texte);
+      if (cartes) {
+        const liste = (Array.isArray(obj.cartes) ? obj.cartes : [])
+          .map(c => ({ recto: String(c.recto || '').trim(), verso: String(c.verso || '').trim() }))
+          .filter(c => c.recto && c.verso).slice(0, 40);
+        if (!liste.length) throw new Error(`${modele} : aucune carte exploitable`);
+        return { titre: String(obj.titre || '').trim() || d.titre || 'Flashcards', cartes: liste, modele };
+      }
       const questions = (Array.isArray(obj.questions) ? obj.questions : [])
         .filter(q => q && q.enonce && Array.isArray(q.propositions) && q.propositions.length >= 2)
         .slice(0, 20);
@@ -470,9 +488,14 @@ let qcmsIA = anciensQcmsIA;
       continue;
     }
     try {
-      const qcm = await genererQcm(d, modeles);
-      qcmsIA = [...qcmsIA, { id: d.id, ok: true, le: new Date().toISOString(), qcm }];
-      console.log(`QCM généré : « ${d.titre} » (${qcm.questions.length} questions, ${qcm.modele}).`);
+      const res = await genererQcm(d, modeles);
+      if (d.type === 'cartes') {
+        qcmsIA = [...qcmsIA, { id: d.id, ok: true, le: new Date().toISOString(), cartes: res }];
+        console.log(`Flashcards générées : « ${d.titre} » (${res.cartes.length} cartes, ${res.modele}).`);
+      } else {
+        qcmsIA = [...qcmsIA, { id: d.id, ok: true, le: new Date().toISOString(), qcm: res }];
+        console.log(`QCM généré : « ${d.titre} » (${res.questions.length} questions, ${res.modele}).`);
+      }
     } catch (e) {
       qcmsIA = [...qcmsIA, { id: d.id, ok: false, le: new Date().toISOString(), erreur: e.message }];
     }
