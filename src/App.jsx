@@ -173,6 +173,7 @@ const LS = {
   get(key, fallback = '') { try { const v = window.localStorage.getItem(key); return v === null ? fallback : v; } catch { return fallback; } },
   set(key, val) { try { if (val === '' || val === null || val === undefined) window.localStorage.removeItem(key); else window.localStorage.setItem(key, val); } catch { /* stockage indisponible */ } },
   getJSON(key) { try { const v = window.localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch { return null; } },
+  setJSON(key, val) { try { window.localStorage.setItem(key, JSON.stringify(val)); } catch { /* stockage indisponible */ } },
 };
 
 // ============================================================
@@ -238,6 +239,7 @@ const donneesInitiales = () => {
     gea: null,
     moodle: null,
     podcasts: [],
+    flashcards: [],
     demandesQcm: [],
     mailsLus: [],
     boiteEnvoi: [],
@@ -250,7 +252,7 @@ const migrer = (d) => {
   const base = donneesInitiales();
   if (!d || typeof d !== 'object') return base;
   const out = { ...base, ...d };
-  ['ressources', 'semestres', 'evaluations', 'fiches', 'qcms', 'edtImport', 'examensIgnores', 'podcasts', 'demandesQcm', 'mailsLus', 'boiteEnvoi'].forEach(k => { if (!Array.isArray(out[k])) out[k] = base[k]; });
+  ['ressources', 'semestres', 'evaluations', 'fiches', 'qcms', 'edtImport', 'examensIgnores', 'podcasts', 'flashcards', 'demandesQcm', 'mailsLus', 'boiteEnvoi'].forEach(k => { if (!Array.isArray(out[k])) out[k] = base[k]; });
   if (!out.edtModifs || typeof out.edtModifs !== 'object') out.edtModifs = {};
   const defauts = Object.fromEntries(RESSOURCES_GEA_S1.map(([code, , alias]) => [code, alias]));
   out.ressources = out.ressources.map(r => (defauts[r.code]
@@ -484,6 +486,7 @@ const nettoyerCours = (c, ressources, modifs = {}) => {
     debut, fin,
     titre: m.titre || (ressource ? ressource.nom : (nettoye || titre || 'Cours')),
     titreBrut: titre,
+    source: { titre, description: desc, groupes, lieu, examen: c.examen },
     libelleExamen: parties.length > 1 ? parties.slice(0, -1).join(' — ').trim() : 'Examen',
     code: ressource ? ressource.code : '',
     couleur: ressource ? ressource.couleur : '#a8a29e',
@@ -691,6 +694,30 @@ const obsidianApi = {
     const r = await gh(token, `/repos/${depot}/contents/${cheminApi(chemin)}`, { headers: { Accept: 'application/vnd.github.raw' }, cache: 'no-store' });
     if (!r.ok) throw new Error(`Lecture impossible (${r.status})`);
     return r.text();
+  },
+  // Ajoute un fichier (audio…) au coffre : blob → arbre → commit → branche
+  async televerser(token, depot, chemin, fichier, message) {
+    const appel = async (url, opts) => {
+      const r = await gh(token, `/repos/${depot}${url}`, opts);
+      if (r.status === 403 || r.status === 404) throw new Error('Le token de l’appli ne peut pas écrire dans le coffre');
+      if (!r.ok) { let m = ''; try { m = (await r.json()).message || ''; } catch { /* réponse vide */ } throw new Error(`Envoi impossible (${r.status}${m ? ` : ${m}` : ''})`); }
+      return r.json();
+    };
+    const info = await appel('', { cache: 'no-store' });
+    const branche = info.default_branch;
+    const ref = await appel(`/git/ref/heads/${encodeURIComponent(branche)}`, { cache: 'no-store' });
+    const parent = await appel(`/git/commits/${ref.object.sha}`, { cache: 'no-store' });
+    const base64 = await new Promise((ok, ko) => {
+      const lecteur = new FileReader();
+      lecteur.onload = () => ok(String(lecteur.result).split(',')[1] || '');
+      lecteur.onerror = () => ko(new Error('Lecture du fichier impossible'));
+      lecteur.readAsDataURL(fichier);
+    });
+    const blob = await appel('/git/blobs', { method: 'POST', body: JSON.stringify({ content: base64, encoding: 'base64' }) });
+    const arbre = await appel('/git/trees', { method: 'POST', body: JSON.stringify({ base_tree: parent.tree.sha, tree: [{ path: chemin, mode: '100644', type: 'blob', sha: blob.sha }] }) });
+    const commit = await appel('/git/commits', { method: 'POST', body: JSON.stringify({ message: message || `Ajout de ${chemin}`, tree: arbre.sha, parents: [ref.object.sha] }) });
+    await appel(`/git/refs/heads/${encodeURIComponent(branche)}`, { method: 'PATCH', body: JSON.stringify({ sha: commit.sha }) });
+    return { path: chemin, sha: blob.sha };
   },
   async audio(token, depot, sha, mime) {
     const r = await gh(token, `/repos/${depot}/git/blobs/${sha}`, { headers: { Accept: 'application/vnd.github.raw' } });
@@ -956,13 +983,13 @@ const Confirm = ({ open, title, message, label = 'Supprimer', onConfirm, onClose
   </Modal>
 );
 
-const PageHeader = ({ title, meta, children }) => (
+const PageHeader = ({ title, meta, children, actionsClassName = '' }) => (
   <header className="f-page-h">
     <div className="flex items-baseline gap-3 flex-wrap min-w-0">
       <h1>{title}</h1>
       {meta && <span className="t-muted f-num">{meta}</span>}
     </div>
-    {children && <div className="flex flex-wrap items-center gap-2">{children}</div>}
+    {children && <div className={`flex flex-wrap items-center gap-2 ${actionsClassName}`}>{children}</div>}
   </header>
 );
 
@@ -1162,14 +1189,14 @@ const CoursEdit = ({ cours: c, ressources, modifs, onSave, onClose }) => {
   if (!c || !f) return null;
   const cle = portee === 'id' ? `id:${c.id}` : cleModifTitre(c.titreBrut);
   const existant = modifs[cle];
-  const brut = nettoyerCours({ id: c.id, debut: c.debut.toISOString(), fin: c.fin.toISOString(), titre: c.titreBrut, lieu: c.salle }, ressources, {});
+  const brut = nettoyerCours({ id: c.id, debut: c.debut.toISOString(), fin: c.fin.toISOString(), ...(c.source || { titre: c.titreBrut, lieu: c.salle }) }, ressources, {});
   const enregistrer = () => {
     const ressource = ressources.find(r => r.code === f.code);
     const m = {};
     if (f.code !== brut.code) m.code = f.code;
     const titreDefaut = ressource ? ressource.nom : brut.titre;
     if (f.titre.trim() && f.titre.trim() !== titreDefaut) m.titre = f.titre.trim();
-    if (f.type !== brut.type) m.type = f.type;
+    if (f.type !== brut.type || (existant && existant.type !== undefined)) m.type = f.type;
     if (f.examen !== c.examen || existant?.examen !== undefined) m.examen = f.examen;
     if (portee === 'id' && f.salle !== brut.salle) m.salle = f.salle;
     if (f.masque) m.masque = true;
@@ -1306,19 +1333,17 @@ const EdtView = ({ cours: tousCours, majLe, onRefresh, refreshing, onImportIcs, 
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Emploi du temps" meta={totalMin ? duree(totalMin) : null}>
+      <PageHeader title="Emploi du temps" meta={totalMin ? duree(totalMin) : null} actionsClassName="edt-outils">
         <div className="edt-nav">
           <IconButton label="Semaine précédente" onClick={() => allerSemaine(-1)} className="f-ibtn-bd"><ChevronLeft size={16} /></IconButton>
           <button type="button" className="edt-sem f-num" onClick={allerAujourdhui} title="Revenir à aujourd'hui">{libelleSemaine(lundi, nbJours)}</button>
           <IconButton label="Semaine suivante" onClick={() => allerSemaine(1)} className="f-ibtn-bd"><ChevronRight size={16} /></IconButton>
         </div>
         <Seg label="Affichage" value={mode} onChange={setMode} options={[{ id: 'jour', label: 'Jour' }, { id: 'semaine', label: 'Semaine' }]} />
-        {(nbMasques > 0 || voirMasques) && (
-          <IconButton label={voirMasques ? 'Cacher les cours masqués' : `Afficher les cours masqués (${nbMasques})`} onClick={() => setVoirMasques(v => !v)}
-            className={`f-ibtn-bd ${voirMasques ? 'f-ibtn-on' : ''}`}>
-            {voirMasques ? <Eye size={15} /> : <EyeOff size={15} />}
-          </IconButton>
-        )}
+        <IconButton label={voirMasques ? 'Cacher les cours masqués' : `Afficher les cours masqués (${nbMasques})`} onClick={() => setVoirMasques(v => !v)}
+          className={`f-ibtn-bd ${voirMasques ? 'f-ibtn-on' : ''} ${nbMasques > 0 || voirMasques ? '' : 'edt-vide'}`}>
+          {voirMasques ? <Eye size={15} /> : <EyeOff size={15} />}
+        </IconButton>
         <IconButton label={titreMaj} onClick={onRefresh} className="f-ibtn-bd only-desk">
           <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
         </IconButton>
@@ -1825,10 +1850,10 @@ const useMatieres = (data) => useMemo(() => {
   const duSemestre = data.ressources.filter(r => codes.has(r.code));
   const autresRes = data.ressources.filter(r => !codes.has(r.code));
   const liste = [...duSemestre, ...autresRes];
-  const libres = Array.from(new Set([...data.fiches, ...data.qcms, ...(data.podcasts || [])].map(x => String(x.matiere || '').trim())
+  const libres = Array.from(new Set([...data.fiches, ...data.qcms, ...(data.podcasts || []), ...(data.flashcards || [])].map(x => String(x.matiere || '').trim())
     .filter(v => v && !trouverRessource(data.ressources, v)))).sort((a, b) => a.localeCompare(b, 'fr'));
   return { ressources: liste, libres };
-}, [data.semestres, data.semestreActif, data.ressources, data.fiches, data.qcms, data.podcasts]);
+}, [data.semestres, data.semestreActif, data.ressources, data.fiches, data.qcms, data.podcasts, data.flashcards]);
 
 // Regroupe des éléments par matière, dans l'ordre des ressources
 const grouperParMatiere = (items, ressources) => {
@@ -1955,7 +1980,10 @@ const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClos
           <Button variant="ghost" onClick={onDelete} style={{ color: 'var(--neg)', marginRight: 'auto' }}><Trash2 size={14} /> Supprimer</Button>
           <Button variant="secondary" onClick={() => telecharger(`${nomFichier(fiche.titre)}.md`, `# ${fiche.titre}\n\n${fiche.contenu}`, 'text/markdown')}><Download size={14} /> .md</Button>
           {onGenererQcm && fiche.contenu.trim().length > 80 && (
-            <Button variant="secondary" onClick={() => onGenererQcm({ titre: fiche.titre, matiere: fiche.matiere, contenu: fiche.contenu, source: `fiche:${fiche.id}` })}><Sparkles size={14} /> QCM</Button>
+            <>
+              <Button variant="secondary" onClick={() => onGenererQcm({ type: 'qcm', titre: fiche.titre, matiere: fiche.matiere, contenu: fiche.contenu, source: `fiche:${fiche.id}` })}><Sparkles size={14} /> QCM</Button>
+              <Button variant="secondary" onClick={() => onGenererQcm({ type: 'cartes', titre: fiche.titre, matiere: fiche.matiere, contenu: fiche.contenu, source: `fiche:${fiche.id}` })}><Sparkles size={14} /> Cartes</Button>
+            </>
           )}
           <Button onClick={onEdit}><Pencil size={14} /> Modifier</Button>
         </>
@@ -2221,30 +2249,75 @@ const PodcastLecteur = ({ podcast: p, ressources, token, depot, onClose, onEcout
   );
 };
 
-const PodcastEditeur = ({ open, initial, matieres, onSave, onDelete, onClose }) => {
+const nomPropre = (t) => String(t || '').normalize('NFC').replace(/[\\/:*?"<>|#%{}^~\[\]`]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 90);
+
+const PodcastEditeur = ({ open, initial, matieres, ressources, depot, token, onSave, onDelete, onEnvoye, onClose }) => {
   const [f, setF] = useState(null);
-  useEffect(() => { if (open) setF({ titre: '', matiere: '', url: '', ...initial }); }, [open, initial]);
+  const [mode, setMode] = useState('lien');
+  const [fichier, setFichier] = useState(null);
+  const [envoi, setEnvoi] = useState(false);
+  const [erreur, setErreur] = useState('');
+  useEffect(() => {
+    if (open) { setF({ titre: '', matiere: '', url: '', ...initial }); setMode(initial && initial.id ? 'lien' : (depot ? 'fichier' : 'lien')); setFichier(null); setErreur(''); setEnvoi(false); }
+  }, [open, initial, depot]);
   if (!open || !f) return null;
-  const ok = f.titre.trim() && /^https?:\/\//i.test(f.url.trim());
-  const enregistrer = () => {
-    if (!ok) return;
-    onSave({ ...f, id: f.id || uid('pod'), titre: f.titre.trim(), url: f.url.trim(), ajouteLe: f.ajouteLe || new Date().toISOString() });
+  const okLien = f.titre.trim() && /^https?:\/\//i.test(f.url.trim());
+  const okFichier = f.titre.trim() && fichier && fichier.size <= 95 * 1024 * 1024;
+  const choisir = (e) => {
+    const x = (e.target.files || [])[0];
+    e.target.value = '';
+    if (!x) return;
+    setFichier(x);
+    setErreur(x.size > 95 * 1024 * 1024 ? 'Fichier trop lourd (95 Mo au plus)' : '');
+    setF(p => ({ ...p, titre: p.titre.trim() ? p.titre : nomSansExt(x.name) }));
+  };
+  const enregistrer = async () => {
+    if (mode === 'lien') {
+      if (!okLien) return;
+      onSave({ ...f, id: f.id || uid('pod'), titre: f.titre.trim(), url: f.url.trim(), ajouteLe: f.ajouteLe || new Date().toISOString() });
+      return;
+    }
+    if (!okFichier || envoi) return;
+    const ext = extension(fichier.name) || 'mp3';
+    const dossier = nomPropre(f.matiere ? infoMatiere(ressources, f.matiere).nom : '') || 'Divers';
+    const chemin = `Podcasts/${dossier}/${nomPropre(f.titre) || 'Podcast'}.${ext}`;
+    setEnvoi(true); setErreur('');
+    try {
+      await obsidianApi.televerser(token, depot, chemin, fichier, `Podcast : ${f.titre.trim()}`);
+      onEnvoye(chemin);
+    } catch (e) {
+      setErreur(e.message);
+      setEnvoi(false);
+    }
   };
   return (
-    <Modal open onClose={onClose} title={f.id ? 'Modifier le podcast' : 'Nouveau podcast'} size="sm"
+    <Modal open onClose={envoi ? () => {} : onClose} title={f.id ? 'Modifier le podcast' : 'Nouveau podcast'} size="sm"
       footer={(
         <>
           {f.id && <Button variant="ghost" onClick={() => onDelete(f)} style={{ color: 'var(--neg)', marginRight: 'auto' }}>Supprimer</Button>}
-          <Button variant="secondary" onClick={onClose}>Annuler</Button>
-          <Button onClick={enregistrer} disabled={!ok}>Enregistrer</Button>
+          <Button variant="secondary" onClick={onClose} disabled={envoi}>Annuler</Button>
+          <Button onClick={enregistrer} disabled={mode === 'lien' ? !okLien : (!okFichier || envoi)}>
+            {envoi ? <><RefreshCw size={14} className="animate-spin" /> Envoi…</> : mode === 'fichier' ? <><Upload size={14} /> Envoyer</> : 'Enregistrer'}
+          </Button>
         </>
       )}>
       <div className="flex flex-col gap-4">
+        {!f.id && depot && (
+          <Seg fill label="Source" value={mode} onChange={setMode}
+            options={[{ id: 'fichier', label: 'Fichier audio', icon: <Upload size={14} /> }, { id: 'lien', label: 'Lien', icon: <LinkIcon size={14} /> }]} />
+        )}
+        {mode === 'fichier' && (
+          <label className="f-drop">
+            <Headphones size={16} /> {fichier ? `${fichier.name} · ${(fichier.size / 1048576).toFixed(1)} Mo` : 'Choisir un fichier audio'}
+            <input type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac" onChange={choisir} hidden />
+          </label>
+        )}
         <Field label="Titre"><Input value={f.titre} onChange={(e) => setF(p => ({ ...p, titre: e.target.value }))} placeholder="Comptabilité · chapitre 3" /></Field>
         <Field label="Matière" as="div">
           <MatiereChamp value={f.matiere} onChange={(v) => setF(p => ({ ...p, matiere: v }))} matieres={matieres} />
         </Field>
-        <Field label="Lien"><Input value={f.url} onChange={(e) => setF(p => ({ ...p, url: e.target.value }))} inputMode="url" placeholder="https://" /></Field>
+        {mode === 'lien' && <Field label="Lien"><Input value={f.url} onChange={(e) => setF(p => ({ ...p, url: e.target.value }))} inputMode="url" placeholder="https://" /></Field>}
+        {erreur && <p className="text-xs t-neg">{erreur}</p>}
       </div>
     </Modal>
   );
@@ -2366,7 +2439,10 @@ const ObsidianView = ({ obs, token, ressources, matieres, onConfigurer, onEnFich
           headExtra={texte && (
             <>
               {onGenererQcm && depuisObsidian(texte).length > 80 && (
-                <IconButton label="Générer un QCM" onClick={() => { onGenererQcm({ titre: nomSansExt(ouvert.path), matiere: dossierDe(ouvert.rel).split('/').pop() || '', contenu: depuisObsidian(texte), source: `obsidian:${ouvert.path}` }); setOuvert(null); }}><Sparkles size={15} /></IconButton>
+                <>
+                  <IconButton label="Générer un QCM" onClick={() => { onGenererQcm({ type: 'qcm', titre: nomSansExt(ouvert.path), matiere: dossierDe(ouvert.rel).split('/').pop() || '', contenu: depuisObsidian(texte), source: `obsidian:${ouvert.path}` }); setOuvert(null); }}><Sparkles size={15} /></IconButton>
+                  <IconButton label="Générer des flashcards" onClick={() => { onGenererQcm({ type: 'cartes', titre: nomSansExt(ouvert.path), matiere: dossierDe(ouvert.rel).split('/').pop() || '', contenu: depuisObsidian(texte), source: `obsidian:${ouvert.path}` }); setOuvert(null); }}><Layers size={15} /></IconButton>
+                </>
               )}
               <IconButton label="Copier en fiche" onClick={() => onEnFiche({ titre: nomSansExt(ouvert.path), contenu: depuisObsidian(texte), matiere: '' })}><Copy size={15} /></IconButton>
             </>
@@ -2451,7 +2527,9 @@ const PodcastsView = ({ data, commit, signal, focus, obs, token }) => {
         <PodcastLecteur key={courant.id} podcast={courant} ressources={data.ressources} token={token} depot={obs.depot}
           onClose={() => setLu(null)} onEcoute={(v) => marquer(courant.id, v)} onEdit={() => { setEdit(courant); setLu(null); }} />
       )}
-      <PodcastEditeur open={!!edit} initial={edit} matieres={matieres} onSave={enregistrer} onDelete={(p) => setSuppr(p)} onClose={() => setEdit(null)} />
+      <PodcastEditeur open={!!edit} initial={edit} matieres={matieres} ressources={data.ressources} depot={obs.depot} token={token}
+        onSave={enregistrer} onDelete={(p) => setSuppr(p)} onClose={() => setEdit(null)}
+        onEnvoye={() => { setEdit(null); obs.actualiser(); }} />
       <Confirm open={!!suppr} title="Supprimer le podcast" onClose={() => setSuppr(null)}
         message={suppr ? `Supprimer « ${suppr.titre} » ?` : ''}
         onConfirm={() => { const id = suppr.id; commit(d => ({ ...d, podcasts: (d.podcasts || []).filter(x => x.id !== id) })); posLecture.set(id, 0); setSuppr(null); setEdit(null); }} />
@@ -2463,16 +2541,24 @@ const PodcastsView = ({ data, commit, signal, focus, obs, token }) => {
 const ONGLETS_RESSOURCES = [
   { id: 'fiches', label: 'Fiches', icon: FileText },
   { id: 'qcm', label: 'QCM', icon: ListChecks },
+  { id: 'cartes', label: 'Flashcards', icon: Layers },
   { id: 'podcasts', label: 'Podcasts', icon: Headphones },
 ];
 
 const RessourcesView = ({ data, commit, focus, signal, onglet, onOnglet, envoyer, token, onGenererQcm }) => {
   const obs = useObsidian(token, data.obsidian);
   const nbPod = (data.podcasts || []).length + obs.fichiers.filter(x => estAudio(x.path)).length;
-  const comptes = { fiches: data.fiches.length, qcm: data.qcms.length + (data.demandesQcm || []).length, podcasts: nbPod };
+  const demandes = data.demandesQcm || [];
+  const comptes = {
+    fiches: data.fiches.length,
+    qcm: data.qcms.length + demandes.filter(d => (d.type || 'qcm') === 'qcm').length,
+    cartes: (data.flashcards || []).length + demandes.filter(d => d.type === 'cartes').length,
+    podcasts: nbPod,
+  };
   const boutons = {
     fiches: <><Button variant="secondary" className="only-desk" onClick={() => envoyer('import')}><Upload size={15} /> Importer</Button><Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> Fiche</Button></>,
     qcm: <><Button variant="secondary" className="only-desk" onClick={() => envoyer('import')}><Upload size={15} /> Importer</Button><Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> QCM</Button></>,
+    cartes: <><Button variant="secondary" className="only-desk" onClick={() => envoyer('import')}><Upload size={15} /> Importer</Button><Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> Flashcards</Button></>,
     podcasts: <Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> Podcast</Button>,
   }[onglet];
   return (
@@ -2482,6 +2568,7 @@ const RessourcesView = ({ data, commit, focus, signal, onglet, onOnglet, envoyer
         options={ONGLETS_RESSOURCES.map(o => { const Ic = o.icon; return { id: o.id, label: o.label, icon: <Ic size={15} />, count: comptes[o.id] || undefined }; })} />
       {onglet === 'fiches' && <FichesView embedded key={focus?.n || 'fiches'} data={data} commit={commit} focus={focus} signal={signal} onGenererQcm={onGenererQcm} />}
       {onglet === 'qcm' && <QcmView embedded key={focus?.n || 'qcm'} data={data} commit={commit} focus={focus} signal={signal} />}
+      {onglet === 'cartes' && <CartesView key={focus?.n || 'cartes'} data={data} commit={commit} focus={focus} signal={signal} />}
       {onglet === 'podcasts' && <PodcastsView key={focus?.n || 'podcasts'} data={data} commit={commit} focus={focus} signal={signal} obs={obs} token={token} />}
     </div>
   );
@@ -2592,68 +2679,172 @@ const aRevoir = (q) => q.questions.filter(x => q.stats?.[x.id] && q.stats[x.id].
 const toneScore = (r) => (r === null ? 'f-b-n' : r >= 0.75 ? 'f-b-ok' : r >= 0.5 ? 'f-b-n' : 'f-b-wait');
 const pct = (r) => `${Math.round(r * 100)} %`;
 
+// Questions maîtrisées : dernière réponse juste
+const maitrise = (stats, questions) => questions.filter(x => stats?.[x.id]?.dernier === true).length;
+const fmtDuree = (s) => { const m = Math.floor(s / 60); const r = Math.round(s % 60); return m ? `${m} min ${String(r).padStart(2, '0')}` : `${r} s`; };
+
+const OPTIONS_QCM_DEFAUT = { selection: 'toutes', nombre: 'tout', ordre: 'melange', mode: 'entrainement', chrono: 0 };
+
 const QcmJoueur = ({ qcm, ressources, onFinish, onClose }) => {
   const [etape, setEtape] = useState('depart');
-  const [choixQ, setChoixQ] = useState('toutes');
-  const [ordre, setOrdre] = useState(() => LS.get('etudes_qcm_ordre', 'melange'));
+  const [opts, setOpts] = useState(() => ({ ...OPTIONS_QCM_DEFAUT, ...(LS.getJSON('etudes_qcm_opts') || {}), selection: 'toutes' }));
+  const [themes, setThemes] = useState([]);
   const [serie, setSerie] = useState([]);
   const [pos, setPos] = useState(0);
-  const [sel, setSel] = useState([]);
-  const [valide, setValide] = useState(false);
-  const [resultats, setResultats] = useState([]);
-  useEffect(() => { LS.set('etudes_qcm_ordre', ordre); }, [ordre]);
-  if (!qcm) return null;
-  const info = infoMatiere(ressources, qcm.matiere);
-  const revoir = aRevoir(qcm);
-  const best = meilleurScore(qcm);
+  const [reponses, setReponses] = useState({});
+  const [valides, setValides] = useState({});
+  const [debut, setDebut] = useState(0);
+  const [duree, setDuree] = useState(0);
+  const [reste, setReste] = useState(0);
+  const [voir, setVoir] = useState('erreurs');
+  const majOpt = (k, v) => setOpts(o => { const n = { ...o, [k]: v }; LS.setJSON('etudes_qcm_opts', { ...n, selection: undefined }); return n; });
 
-  const lancer = (questions) => {
-    const base = ordre === 'melange' ? melanger(questions) : questions;
-    setSerie(base.map(q => ({ q, perm: ordre === 'melange' ? melanger(q.propositions.map((_, i) => i)) : q.propositions.map((_, i) => i) })));
-    setPos(0); setSel([]); setValide(false); setResultats([]); setEtape('jeu');
+  const stats = (qcm && qcm.stats) || {};
+  const questions = (qcm && qcm.questions) || [];
+  const tousThemes = useMemo(() => Array.from(new Set(questions.map(x => x.theme).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fr')), [questions]);
+  const revoir = questions.filter(x => stats[x.id] && stats[x.id].dernier === false);
+  const nouvelles = questions.filter(x => !stats[x.id]);
+  const examen = opts.mode === 'examen';
+
+  const choisies = () => {
+    let base = opts.selection === 'revoir' ? revoir : opts.selection === 'nouvelles' ? nouvelles : questions;
+    if (themes.length) base = base.filter(x => themes.includes(x.theme));
+    return base;
   };
+  const lancer = (liste) => {
+    let base = opts.ordre === 'melange' ? melanger(liste) : [...liste];
+    if (opts.nombre !== 'tout') base = base.slice(0, Number(opts.nombre));
+    setSerie(base.map(q => ({ q, perm: opts.ordre === 'melange' ? melanger(q.propositions.map((_, i) => i)) : q.propositions.map((_, i) => i) })));
+    setPos(0); setReponses({}); setValides({}); setDebut(Date.now()); setReste(opts.chrono); setVoir('erreurs'); setEtape('jeu');
+  };
+
   const courant = serie[pos];
   const multiple = courant && courant.q.reponses.length > 1;
+  const sel = (courant && reponses[pos]) || [];
+  const valide = !!valides[pos];
+  const juste = (i) => { const s = reponses[i] || []; const b = new Set(serie[i].q.reponses); return s.length === b.size && s.every(x => b.has(x)); };
+
   const basculer = (i) => {
     if (valide) return;
-    setSel(prev => (multiple ? (prev.includes(i) ? prev.filter(x => x !== i) : [...prev, i]) : [i]));
+    setReponses(r => {
+      const prev = r[pos] || [];
+      return { ...r, [pos]: multiple ? (prev.includes(i) ? prev.filter(x => x !== i) : [...prev, i]) : [i] };
+    });
   };
-  const valider = () => {
-    const bonnes = new Set(courant.q.reponses);
-    const juste = sel.length === bonnes.size && sel.every(i => bonnes.has(i));
-    setResultats(r => [...r, { q: courant.q, juste, sel }]);
-    setValide(true);
-  };
-  const suivante = () => {
-    if (pos + 1 < serie.length) { setPos(pos + 1); setSel([]); setValide(false); return; }
-    const score = resultats.filter(r => r.juste).length;
-    onFinish({ date: new Date().toISOString(), score, total: resultats.length }, resultats.map(r => ({ id: r.q.id, juste: r.juste })));
+  const terminer = () => {
+    const fin = Date.now();
+    const res = serie.map((s, i) => ({ id: s.q.id, src: s.q._src, juste: juste(i) }));
+    setDuree(Math.round((fin - debut) / 1000));
+    onFinish({ date: new Date(fin).toISOString(), score: res.filter(r => r.juste).length, total: res.length, duree: Math.round((fin - debut) / 1000) }, res);
     setEtape('fin');
   };
+  const valider = () => { setValides(v => ({ ...v, [pos]: true })); };
+  const aller = (i) => { if (i >= 0 && i < serie.length) { setPos(i); setReste(opts.chrono); } };
+  const suivante = () => { if (pos + 1 < serie.length) aller(pos + 1); else terminer(); };
 
+  // Chrono par question
+  useEffect(() => {
+    if (etape !== 'jeu' || !opts.chrono || valide) return undefined;
+    if (reste <= 0) { if (examen) suivante(); else valider(); return undefined; }
+    const t = setTimeout(() => setReste(r => r - 1), 1000);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [etape, reste, valide, opts.chrono]);
+
+  // Clavier : 1-9 ou A-J pour choisir, Entrée pour valider / continuer, flèches en mode examen
+  useEffect(() => {
+    if (etape !== 'jeu' || !courant) return undefined;
+    const onKey = (e) => {
+      if (e.target && /input|textarea|select/i.test(e.target.tagName)) return;
+      const k = e.key.toUpperCase();
+      const idx = /^[1-9]$/.test(k) ? Number(k) - 1 : LETTRES.indexOf(k);
+      if (idx >= 0 && idx < courant.perm.length && k.length === 1) { e.preventDefault(); basculer(courant.perm[idx]); return; }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (examen) suivante();
+        else if (valide) suivante();
+        else if (sel.length) valider();
+      }
+      if (examen && e.key === 'ArrowRight') aller(pos + 1);
+      if (examen && e.key === 'ArrowLeft') aller(pos - 1);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  if (!qcm) return null;
+  const info = infoMatiere(ressources, qcm.matiere);
+  const best = meilleurScore(qcm);
+  const nbMaitrise = maitrise(stats, questions);
   let corps, pied;
+
   if (etape === 'depart') {
+    const dispo = choisies();
+    const nbLance = opts.nombre === 'tout' ? dispo.length : Math.min(dispo.length, Number(opts.nombre));
     corps = (
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-3 text-xs">
-          <Matiere info={info} />
-          <span className="t-muted f-num">{pluriel(qcm.questions.length, 'question')}</span>
+          {qcm.matiere && <Matiere info={info} />}
+          <span className="t-muted f-num">{pluriel(questions.length, 'question')}</span>
           {best !== null && <span className={`f-badge ${toneScore(best)}`}>Meilleur {pct(best)}</span>}
         </div>
-        <div className="f-box">
+        <div className="qs-maitrise">
+          <div className="flex items-baseline justify-between gap-2 text-xs">
+            <span className="t-ink3">Maîtrise</span>
+            <span className="f-num t-ink font-medium">{nbMaitrise} / {questions.length}</span>
+          </div>
+          <Track value={nbMaitrise} max={questions.length || 1} color="var(--m-ok)" />
+          <div className="flex gap-3 text-xs t-muted f-num">
+            <span>{revoir.length} à revoir</span><span>{nouvelles.length} jamais vues</span>
+          </div>
+        </div>
+        <div className="f-box qs-opts">
           <Ligne label="Questions">
-            <Seg label="Questions" value={choixQ} onChange={setChoixQ}
-              options={[{ id: 'toutes', label: 'Toutes', count: qcm.questions.length }, ...(revoir.length ? [{ id: 'revoir', label: 'À revoir', count: revoir.length }] : [])]} />
+            <Seg label="Questions" value={opts.selection} onChange={(v) => majOpt('selection', v)}
+              options={[
+                { id: 'toutes', label: 'Toutes' },
+                ...(revoir.length ? [{ id: 'revoir', label: 'À revoir', count: revoir.length }] : []),
+                ...(nouvelles.length && nouvelles.length < questions.length ? [{ id: 'nouvelles', label: 'Nouvelles', count: nouvelles.length }] : []),
+              ]} />
+          </Ligne>
+          <Ligne label="Nombre">
+            <Seg label="Nombre" value={opts.nombre} onChange={(v) => majOpt('nombre', v)}
+              options={[{ id: '5', label: '5' }, { id: '10', label: '10' }, { id: '20', label: '20' }, { id: 'tout', label: 'Tout' }]} />
+          </Ligne>
+          <Ligne label="Mode">
+            <Seg label="Mode" value={opts.mode} onChange={(v) => majOpt('mode', v)}
+              options={[{ id: 'entrainement', label: 'Entraînement' }, { id: 'examen', label: 'Examen' }]} />
+          </Ligne>
+          <Ligne label="Chrono">
+            <Seg label="Chrono" value={String(opts.chrono)} onChange={(v) => majOpt('chrono', Number(v))}
+              options={[{ id: '0', label: 'Sans' }, { id: '30', label: '30 s' }, { id: '60', label: '1 min' }, { id: '120', label: '2 min' }]} />
           </Ligne>
           <Ligne label="Ordre">
-            <Seg label="Ordre" value={ordre} onChange={setOrdre} options={[{ id: 'melange', label: 'Mélangé' }, { id: 'original', label: 'Original' }]} />
+            <Seg label="Ordre" value={opts.ordre} onChange={(v) => majOpt('ordre', v)} options={[{ id: 'melange', label: 'Mélangé' }, { id: 'original', label: 'Original' }]} />
           </Ligne>
         </div>
+        {tousThemes.length > 1 && (
+          <div className="flex flex-col gap-2">
+            <span className="text-xs t-ink3">Thèmes</span>
+            <div className="qs-chips">
+              {tousThemes.map(t => {
+                const on = themes.includes(t);
+                return (
+                  <button key={t} type="button" className={`qs-chip ${on ? 'on' : ''}`} aria-pressed={on}
+                    onClick={() => setThemes(x => (on ? x.filter(y => y !== t) : [...x, t]))}>
+                    {t}<span className="f-num">{questions.filter(x => x.theme === t).length}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         {(qcm.tentatives || []).length > 0 && (
           <div className="f-box">
             {qcm.tentatives.slice(-5).reverse().map((t, i) => (
               <div key={i} className="f-ln">
                 <span className="flex-1 t-ink3 f-num">{horodatage(t.date)}</span>
+                {t.duree ? <span className="t-muted f-num text-xs">{fmtDuree(t.duree)}</span> : null}
                 <span className="f-num t-ink font-medium">{t.score}/{t.total}</span>
                 <span className={`f-badge ${toneScore(t.total ? t.score / t.total : 0)}`}>{pct(t.total ? t.score / t.total : 0)}</span>
               </div>
@@ -2662,14 +2853,17 @@ const QcmJoueur = ({ qcm, ressources, onFinish, onClose }) => {
         )}
       </div>
     );
-    pied = <Button size="lg" onClick={() => lancer(choixQ === 'revoir' ? revoir : qcm.questions)}><Play size={15} /> Commencer</Button>;
+    pied = <Button size="lg" onClick={() => lancer(dispo)} disabled={!nbLance}><Play size={15} /> {nbLance ? `Commencer · ${pluriel(nbLance, 'question')}` : 'Aucune question'}</Button>;
   } else if (etape === 'jeu' && courant) {
     const bonnes = new Set(courant.q.reponses);
+    const corrige = !examen && valide;
+    const nbRepondues = Object.keys(reponses).filter(k => (reponses[k] || []).length).length;
     corps = (
       <div className="flex flex-col gap-4 qz">
         <div className="flex items-center gap-3">
           <span className="f-num t-muted text-xs shrink-0">{pos + 1} / {serie.length}</span>
-          <span className="flex-1"><Track value={pos + (valide ? 1 : 0)} max={serie.length} /></span>
+          <span className="flex-1"><Track value={examen ? nbRepondues : pos + (valide ? 1 : 0)} max={serie.length} /></span>
+          {opts.chrono > 0 && !corrige && <span className={`f-num text-xs qs-chrono ${reste <= 5 ? 'urgent' : ''}`}><Clock size={12} /> {reste} s</span>}
         </div>
         {(courant.q.theme || multiple) && (
           <div className="flex flex-wrap gap-2">
@@ -2681,54 +2875,92 @@ const QcmJoueur = ({ qcm, ressources, onFinish, onClose }) => {
         <div className="flex flex-col gap-2">
           {courant.perm.map((i, k) => {
             const choisi = sel.includes(i);
-            const etat = !valide ? (choisi ? 'sel' : '') : bonnes.has(i) ? (choisi ? 'ok' : 'manque') : (choisi ? 'ko' : 'off');
+            const etat = !corrige ? (choisi ? 'sel' : '') : bonnes.has(i) ? (choisi ? 'ok' : 'manque') : (choisi ? 'ko' : 'off');
             return (
               <button key={i} type="button" className={`qz-opt ${etat}`} onClick={() => basculer(i)} aria-pressed={choisi}>
-                <span className="qz-l">{valide && bonnes.has(i) ? <Check size={13} strokeWidth={3} /> : valide && choisi ? <X size={13} strokeWidth={3} /> : LETTRES[k]}</span>
+                <span className="qz-l">{corrige && bonnes.has(i) ? <Check size={13} strokeWidth={3} /> : corrige && choisi ? <X size={13} strokeWidth={3} /> : LETTRES[k]}</span>
                 <span className="qz-t">{enLigne(courant.q.propositions[i], `p${i}`)}</span>
               </button>
             );
           })}
         </div>
-        {valide && (
-          <div className={`qz-exp ${resultats[resultats.length - 1]?.juste ? 'ok' : 'ko'}`}>
-            <b>{resultats[resultats.length - 1]?.juste ? 'Bonne réponse' : 'Mauvaise réponse'}</b>
+        {corrige && (
+          <div className={`qz-exp ${juste(pos) ? 'ok' : 'ko'}`}>
+            <b>{juste(pos) ? 'Bonne réponse' : (sel.length ? 'Mauvaise réponse' : 'Temps écoulé')}</b>
             {courant.q.explication && <span>{enLigne(courant.q.explication, 'qx')}</span>}
           </div>
         )}
-      </div>
-    );
-    pied = valide
-      ? <Button size="lg" onClick={suivante}>{pos + 1 < serie.length ? <>Suivante <ArrowRight size={15} /></> : 'Résultat'}</Button>
-      : <Button size="lg" onClick={valider} disabled={!sel.length}>Valider</Button>;
-  } else {
-    const score = resultats.filter(r => r.juste).length;
-    const total = resultats.length || 1;
-    const erreurs = resultats.filter(r => !r.juste);
-    corps = (
-      <div className="flex flex-col gap-4">
-        <div className="qz-score">
-          <span className="f-num"><b>{score}</b>/{resultats.length}</span>
-          <span className={`f-badge ${toneScore(score / total)}`}>{pct(score / total)}</span>
-        </div>
-        <Track value={score} max={total} color={score / total >= 0.75 ? 'var(--m-ok)' : score / total >= 0.5 ? 'var(--ink)' : 'var(--m-wait)'} />
-        {erreurs.length > 0 && (
-          <div className="f-box">
-            {erreurs.map(r => (
-              <div key={r.q.id} className="qz-err">
-                <span className="t-ink font-medium">{enLigne(r.q.enonce, `e${r.q.id}`)}</span>
-                {r.q.reponses.map(i => <span key={i} className="t-pos"><Check size={12} strokeWidth={3} /> {enLigne(r.q.propositions[i], `e${r.q.id}${i}`)}</span>)}
-              </div>
+        {examen && (
+          <div className="qs-grille">
+            {serie.map((_, i) => (
+              <button key={i} type="button" className={`qs-case f-num ${i === pos ? 'on' : ''} ${(reponses[i] || []).length ? 'rep' : ''}`} onClick={() => aller(i)}>{i + 1}</button>
             ))}
           </div>
         )}
       </div>
     );
+    pied = examen ? (
+      <>
+        <Button variant="secondary" onClick={() => aller(pos - 1)} disabled={pos === 0}><ChevronLeft size={15} /> Précédente</Button>
+        {pos + 1 < serie.length
+          ? <Button size="lg" onClick={() => aller(pos + 1)}>Suivante <ArrowRight size={15} /></Button>
+          : <Button size="lg" onClick={terminer}>Terminer{nbRepondues < serie.length ? ` (${serie.length - nbRepondues} sans réponse)` : ''}</Button>}
+      </>
+    ) : valide
+      ? <Button size="lg" onClick={suivante}>{pos + 1 < serie.length ? <>Suivante <ArrowRight size={15} /></> : 'Résultat'}</Button>
+      : <Button size="lg" onClick={valider} disabled={!sel.length}>Valider</Button>;
+  } else {
+    const res = serie.map((s, i) => ({ ...s, i, juste: juste(i), sel: reponses[i] || [] }));
+    const score = res.filter(r => r.juste).length;
+    const total = res.length || 1;
+    const erreurs = res.filter(r => !r.juste);
+    const parTheme = {};
+    res.forEach(r => { const t = r.q.theme || 'Sans thème'; parTheme[t] = parTheme[t] || { ok: 0, n: 0 }; parTheme[t].n++; if (r.juste) parTheme[t].ok++; });
+    const listeThemes = Object.entries(parTheme).sort((a, b) => a[1].ok / a[1].n - b[1].ok / b[1].n);
+    const affiches = voir === 'erreurs' ? erreurs : res;
+    corps = (
+      <div className="flex flex-col gap-4">
+        <div className="qz-score">
+          <span className="f-num"><b>{score}</b>/{res.length}</span>
+          <span className={`f-badge ${toneScore(score / total)}`}>{pct(score / total)}</span>
+          {duree > 0 && <span className="t-muted f-num text-xs ml-auto"><Clock size={12} /> {fmtDuree(duree)}</span>}
+        </div>
+        <Track value={score} max={total} color={score / total >= 0.75 ? 'var(--m-ok)' : score / total >= 0.5 ? 'var(--ink)' : 'var(--m-wait)'} />
+        {listeThemes.length > 1 && (
+          <div className="f-box">
+            {listeThemes.map(([t, v]) => (
+              <div key={t} className="qs-theme">
+                <span className="truncate t-ink3">{t}</span>
+                <Track value={v.ok} max={v.n} color={v.ok / v.n >= 0.75 ? 'var(--m-ok)' : v.ok / v.n >= 0.5 ? 'var(--ink)' : 'var(--m-wait)'} />
+                <span className="f-num t-ink text-xs">{v.ok}/{v.n}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <Seg label="Correction" value={voir} onChange={setVoir}
+          options={[{ id: 'erreurs', label: 'Erreurs', count: erreurs.length }, { id: 'toutes', label: 'Toutes', count: res.length }]} />
+        {affiches.length > 0 ? (
+          <div className="f-box">
+            {affiches.map(r => (
+              <div key={r.i} className="qz-err">
+                <span className="flex items-start gap-2 t-ink font-medium">
+                  <span className={`qs-mark ${r.juste ? 'ok' : 'ko'}`}>{r.juste ? <Check size={11} strokeWidth={3} /> : <X size={11} strokeWidth={3} />}</span>
+                  <span>{enLigne(r.q.enonce, `e${r.i}`)}</span>
+                </span>
+                {!r.juste && r.sel.length > 0 && r.sel.map(i => <span key={`s${i}`} className="t-neg qs-rep"><X size={12} strokeWidth={3} /> {enLigne(r.q.propositions[i], `s${r.i}${i}`)}</span>)}
+                {r.q.reponses.map(i => <span key={i} className="t-pos qs-rep"><Check size={12} strokeWidth={3} /> {enLigne(r.q.propositions[i], `c${r.i}${i}`)}</span>)}
+                {r.q.explication && <span className="t-muted text-xs">{enLigne(r.q.explication, `x${r.i}`)}</span>}
+              </div>
+            ))}
+          </div>
+        ) : <p className="t-muted text-xs">Aucune erreur</p>}
+      </div>
+    );
     pied = (
       <>
-        <Button variant="secondary" onClick={onClose}>Fermer</Button>
+        <Button variant="secondary" onClick={() => setEtape('depart')}><SlidersHorizontal size={14} /> Options</Button>
         <Button variant="secondary" onClick={() => lancer(serie.map(s => s.q))}><RotateCcw size={14} /> Recommencer</Button>
-        {erreurs.length > 0 && <Button onClick={() => lancer(erreurs.map(r => r.q))}>Refaire les erreurs</Button>}
+        {erreurs.length > 0 ? <Button onClick={() => lancer(erreurs.map(r => r.q))}>Refaire les erreurs</Button> : <Button onClick={onClose}>Fermer</Button>}
       </>
     );
   }
@@ -2899,18 +3131,28 @@ const QcmView = ({ data, commit, focus, signal, embedded = false }) => {
     .filter(x => !q.trim() || norm(x.titre).includes(norm(q)) || x.questions.some(y => norm(y.theme).includes(norm(q))))
     .sort((a, b) => String(b.modifieLe || '').localeCompare(String(a.modifieLe || '')));
   const groupes = grouperParMatiere(filtres, data.ressources);
-  const qcmJoue = joue ? data.qcms.find(x => x.id === joue) : null;
+  const qcmJoue = joue === 'mix'
+    ? {
+      id: 'mix',
+      titre: `Révision · ${filtre === 'all' ? 'tous les QCM' : infoMatiere(data.ressources, filtre).nom}`,
+      matiere: filtre === 'all' ? '' : filtre,
+      questions: filtres.flatMap(x => x.questions.map(y => ({ ...y, _src: x.id }))),
+      stats: Object.assign({}, ...filtres.map(x => x.stats || {})),
+      tentatives: [],
+    }
+    : joue ? data.qcms.find(x => x.id === joue) : null;
   const nbQuestions = filtres.reduce((s, x) => s + x.questions.length, 0);
 
   const terminer = (tentative, details) => {
-    const id = joue;
+    const mix = joue === 'mix';
     commit(d => ({
       ...d,
       qcms: d.qcms.map(x => {
-        if (x.id !== id) return x;
+        const siens = details.filter(r => (mix ? r.src === x.id : x.id === joue));
+        if (!siens.length) return x;
         const stats = { ...(x.stats || {}) };
-        details.forEach(r => { const s = stats[r.id] || { vu: 0, ok: 0 }; stats[r.id] = { vu: s.vu + 1, ok: s.ok + (r.juste ? 1 : 0), dernier: r.juste }; });
-        return { ...x, stats, tentatives: [...(x.tentatives || []), tentative].slice(-30) };
+        siens.forEach(r => { const s = stats[r.id] || { vu: 0, ok: 0 }; stats[r.id] = { vu: s.vu + 1, ok: s.ok + (r.juste ? 1 : 0), dernier: r.juste }; });
+        return { ...x, stats, tentatives: mix ? (x.tentatives || []) : [...(x.tentatives || []), tentative].slice(-30) };
       }),
     }));
   };
@@ -2932,8 +3174,9 @@ const QcmView = ({ data, commit, focus, signal, embedded = false }) => {
         <div className="f-toolbar">
           <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher un QCM ou un thème" style={{ flex: '1 1 220px' }} />
           <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
+          {filtres.length > 1 && <Button variant="secondary" onClick={() => setJoue('mix')}><Shuffle size={14} /> Révision mixte</Button>}
         </div>
-        {(data.demandesQcm || []).map(d => (
+        {(data.demandesQcm || []).filter(d => (d.type || 'qcm') === 'qcm').map(d => (
           <div key={d.id} className="q-row f-row f-line q-attente">
             <span className="q-play"><Sparkles size={14} /></span>
             <span className="l-lib">
@@ -2960,6 +3203,7 @@ const QcmView = ({ data, commit, focus, signal, embedded = false }) => {
             {g.items.map((x, i) => {
               const best = meilleurScore(x);
               const rv = aRevoir(x).length;
+              const mt = maitrise(x.stats, x.questions);
               const derniere = (x.tentatives || []).slice(-1)[0];
               return (
                 <div key={x.id} className={`q-row f-row ${i > 0 ? 'f-line' : ''}`}>
@@ -2967,8 +3211,9 @@ const QcmView = ({ data, commit, focus, signal, embedded = false }) => {
                   <button type="button" className="l-lib text-left" onClick={() => setJoue(x.id)}>
                     <span className="truncate t-ink font-medium">{x.titre}</span>
                     <span className="t-muted text-xs f-num truncate">
-                      {pluriel(x.questions.length, 'question')}{derniere ? ` · ${dateCourte(new Date(derniere.date))}` : ''}{rv ? ` · ${rv} à revoir` : ''}
+                      {pluriel(x.questions.length, 'question')}{mt ? ` · ${mt} maîtrisée${mt > 1 ? 's' : ''}` : ''}{rv ? ` · ${rv} à revoir` : ''}{derniere ? ` · ${dateCourte(new Date(derniere.date))}` : ''}
                     </span>
+                    <span className="q-mini"><span style={{ width: `${x.questions.length ? Math.round((mt / x.questions.length) * 100) : 0}%` }} /></span>
                   </button>
                   {best !== null ? <span className={`f-badge f-num ${toneScore(best)}`}>{pct(best)}</span> : <span />}
                   <RowActions onEdit={() => setEdit(x)} onDelete={() => setSuppr(x)}>
@@ -3192,6 +3437,426 @@ const MailsView = ({ mails: brut, data, commit, majLe, onRefresh, refreshing, en
           </div>
         </Modal>
       )}
+    </div>
+  );
+};
+
+// ============================================================
+// FLASHCARDS — paquets recto / verso, révision espacée (boîtes de Leitner)
+// ============================================================
+
+// Délai avant la prochaine révision selon la boîte (en jours)
+const DELAIS_BOITES = [0, 0, 1, 3, 7, 16];
+const BOITE_MAX = 5;
+const finDuJour = (d) => { const x = new Date(d); x.setHours(23, 59, 59, 999); return x; };
+const aReviser = (c, maintenant = new Date()) => !c.prochaine || new Date(c.prochaine) <= finDuJour(maintenant);
+const nbAReviser = (p) => (p.cartes || []).filter(c => aReviser(c)).length;
+const nbSues = (p) => (p.cartes || []).filter(c => (c.boite || 0) >= 4).length;
+const carteVide = () => ({ id: uid('carte'), recto: '', verso: '' });
+
+// « recto ; verso », « recto<TAB>verso », « recto :: verso » ou « recto — verso », une carte par ligne
+const lireCartesTexte = (texte) => String(texte || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(l => {
+  const m = l.split(/\t| :: | ; |;| — | – | -> | → /);
+  if (m.length < 2) return null;
+  return { id: uid('carte'), recto: m[0].trim(), verso: m.slice(1).join(' ; ').trim() };
+}).filter(c => c && c.recto && c.verso);
+
+// JSON : { titre, matiere, cartes: [{ recto, verso }] } ou liste de paquets ; sinon texte ligne à ligne
+const lirePaquets = (texte) => {
+  const t = String(texte || '').trim();
+  if (!t) return [];
+  if (/^[[{]|```/.test(t)) {
+    const obj = extraireJSON(t);
+    const liste = Array.isArray(obj) ? (obj.length && (obj[0].cartes || obj[0].cards) ? obj : [{ titre: 'Flashcards', cartes: obj }]) : (obj.paquets || obj.decks || [obj]);
+    return liste.map(p => ({
+      titre: String(p.titre ?? p.title ?? p.nom ?? 'Flashcards').trim(),
+      matiere: String(p.matiere ?? p['matière'] ?? p.subject ?? '').trim(),
+      cartes: (p.cartes || p.cards || []).map(c => ({
+        id: uid('carte'),
+        recto: String(c.recto ?? c.front ?? c.question ?? c.terme ?? c.q ?? '').trim(),
+        verso: String(c.verso ?? c.back ?? c.reponse ?? c['réponse'] ?? c.definition ?? c['définition'] ?? c.r ?? '').trim(),
+      })).filter(c => c.recto && c.verso),
+    })).filter(p => p.cartes.length);
+  }
+  const cartes = lireCartesTexte(t);
+  return cartes.length ? [{ titre: 'Flashcards', matiere: '', cartes }] : [];
+};
+
+const exporterPaquet = (p) => JSON.stringify({ titre: p.titre, matiere: p.matiere, cartes: p.cartes.map(({ recto, verso }) => ({ recto, verso })) }, null, 2);
+
+// ---------- Révision ----------
+const OPTIONS_CARTES_DEFAUT = { selection: 'dues', sens: 'recto', nombre: 'tout' };
+
+const CartesSession = ({ paquet, ressources, onNoter, onClose }) => {
+  const [etape, setEtape] = useState('depart');
+  const [opts, setOpts] = useState(() => ({ ...OPTIONS_CARTES_DEFAUT, ...(LS.getJSON('etudes_cartes_opts') || {}) }));
+  const [file, setFile] = useState([]);
+  const [pos, setPos] = useState(0);
+  const [retournee, setRetournee] = useState(false);
+  const [bilan, setBilan] = useState({ su: 0, difficile: 0, rate: 0 });
+  const majOpt = (k, v) => setOpts(o => { const n = { ...o, [k]: v }; LS.setJSON('etudes_cartes_opts', n); return n; });
+  const cartes = (paquet && paquet.cartes) || [];
+  const dues = cartes.filter(c => aReviser(c));
+  const difficiles = cartes.filter(c => (c.boite || 0) <= 2 && c.vu);
+
+  const lancer = (liste) => {
+    let base = melanger(liste);
+    if (opts.nombre !== 'tout') base = base.slice(0, Number(opts.nombre));
+    setFile(base.map(c => ({ c, inverse: opts.sens === 'verso' || (opts.sens === 'melange' && Math.random() < 0.5), repasse: false })));
+    setPos(0); setRetournee(false); setBilan({ su: 0, difficile: 0, rate: 0 }); setEtape('jeu');
+  };
+  const courant = file[pos];
+  const noter = (note) => {
+    if (!courant) return;
+    onNoter(courant.c.id, note);
+    setBilan(b => ({ ...b, [note]: b[note] + 1 }));
+    // Une carte ratée repasse une fois en fin de séance
+    const suite = note === 'rate' && !courant.repasse ? [...file, { ...courant, repasse: true }] : file;
+    setFile(suite);
+    setRetournee(false);
+    if (pos + 1 < suite.length) setPos(pos + 1);
+    else setEtape('fin');
+  };
+
+  useEffect(() => {
+    if (etape !== 'jeu') return undefined;
+    const onKey = (e) => {
+      if (e.target && /input|textarea|select/i.test(e.target.tagName)) return;
+      if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); if (!retournee) setRetournee(true); else noter('su'); }
+      if (retournee && (e.key === '1')) noter('rate');
+      if (retournee && (e.key === '2')) noter('difficile');
+      if (retournee && (e.key === '3')) noter('su');
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  if (!paquet) return null;
+  const info = infoMatiere(ressources, paquet.matiere);
+  let corps, pied;
+  if (etape === 'depart') {
+    const dispo = opts.selection === 'dues' ? dues : opts.selection === 'difficiles' ? difficiles : cartes;
+    const nb = opts.nombre === 'tout' ? dispo.length : Math.min(dispo.length, Number(opts.nombre));
+    const parBoite = [0, 1, 2, 3, 4, 5].map(b => cartes.filter(c => (c.vu ? (c.boite || 1) : 0) === b).length);
+    corps = (
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          {paquet.matiere && <Matiere info={info} />}
+          <span className="t-muted f-num">{pluriel(cartes.length, 'carte')}</span>
+          <span className="t-muted f-num">{cartes.filter(c => !c.vu).length} nouvelles</span>
+        </div>
+        <div className="fc-boites">
+          {parBoite.map((n, i) => (
+            <div key={i} className="fc-boite">
+              <span className="fc-barre"><span style={{ height: `${cartes.length ? Math.max(4, (n / cartes.length) * 100) : 4}%` }} /></span>
+              <span className="f-num t-ink text-xs">{n}</span>
+              <span className="t-muted text-xs">{['Nouv.', 'Jour', '1 j', '3 j', '7 j', '16 j'][i]}</span>
+            </div>
+          ))}
+        </div>
+        <div className="f-box qs-opts">
+          <Ligne label="Cartes">
+            <Seg label="Cartes" value={opts.selection} onChange={(v) => majOpt('selection', v)}
+              options={[{ id: 'dues', label: 'À réviser', count: dues.length }, ...(difficiles.length ? [{ id: 'difficiles', label: 'Difficiles', count: difficiles.length }] : []), { id: 'toutes', label: 'Toutes' }]} />
+          </Ligne>
+          <Ligne label="Sens">
+            <Seg label="Sens" value={opts.sens} onChange={(v) => majOpt('sens', v)}
+              options={[{ id: 'recto', label: 'Recto → verso' }, { id: 'verso', label: 'Verso → recto' }, { id: 'melange', label: 'Mélangé' }]} />
+          </Ligne>
+          <Ligne label="Nombre">
+            <Seg label="Nombre" value={opts.nombre} onChange={(v) => majOpt('nombre', v)}
+              options={[{ id: '10', label: '10' }, { id: '20', label: '20' }, { id: '50', label: '50' }, { id: 'tout', label: 'Tout' }]} />
+          </Ligne>
+        </div>
+      </div>
+    );
+    pied = <Button size="lg" onClick={() => lancer(dispo)} disabled={!nb}><Play size={15} /> {nb ? `Réviser · ${pluriel(nb, 'carte')}` : 'Rien à réviser'}</Button>;
+  } else if (etape === 'jeu' && courant) {
+    const face = courant.inverse ? courant.c.verso : courant.c.recto;
+    const dos = courant.inverse ? courant.c.recto : courant.c.verso;
+    corps = (
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center gap-3">
+          <span className="f-num t-muted text-xs shrink-0">{pos + 1} / {file.length}</span>
+          <span className="flex-1"><Track value={pos} max={file.length} /></span>
+          {courant.repasse && <span className="f-badge f-b-wait">Repasse</span>}
+        </div>
+        <button type="button" className={`fc-carte ${retournee ? 'dos' : ''}`} onClick={() => setRetournee(r => !r)} aria-label={retournee ? 'Voir le recto' : 'Retourner la carte'}>
+          <span className="fc-face"><span className="fc-txt">{enLigne(face, 'f')}</span></span>
+          {retournee && (
+            <>
+              <span className="fc-sep" />
+              <span className="fc-face fc-verso"><span className="fc-txt">{enLigne(dos, 'd')}</span></span>
+            </>
+          )}
+        </button>
+      </div>
+    );
+    pied = retournee ? (
+      <div className="fc-notes">
+        <button type="button" className="fc-note rate" onClick={() => noter('rate')}>Pas su</button>
+        <button type="button" className="fc-note difficile" onClick={() => noter('difficile')}>Difficile</button>
+        <button type="button" className="fc-note su" onClick={() => noter('su')}>Su</button>
+      </div>
+    ) : <Button size="lg" onClick={() => setRetournee(true)}>Retourner</Button>;
+  } else {
+    const total = bilan.su + bilan.difficile + bilan.rate;
+    corps = (
+      <div className="flex flex-col gap-4">
+        <div className="qz-score">
+          <span className="f-num"><b>{bilan.su}</b>/{total}</span>
+          <span className="t-muted text-xs">cartes sues</span>
+        </div>
+        <div className="f-box">
+          <Ligne label="Su"><span className="f-num t-pos">{bilan.su}</span></Ligne>
+          <Ligne label="Difficile"><span className="f-num t-ink">{bilan.difficile}</span></Ligne>
+          <Ligne label="Pas su"><span className="f-num t-neg">{bilan.rate}</span></Ligne>
+          <Ligne label="Encore à réviser aujourd’hui"><span className="f-num t-ink">{nbAReviser(paquet)}</span></Ligne>
+        </div>
+      </div>
+    );
+    pied = (
+      <>
+        <Button variant="secondary" onClick={() => setEtape('depart')}><SlidersHorizontal size={14} /> Options</Button>
+        <Button onClick={onClose}>Fermer</Button>
+      </>
+    );
+  }
+  return (
+    <Modal open onClose={onClose} title={paquet.titre} size="lg" footer={pied}>
+      {corps}
+    </Modal>
+  );
+};
+
+// ---------- Édition ----------
+const PaquetEditeur = ({ open, initial, matieres, onSave, onClose }) => {
+  const [f, setF] = useState(null);
+  const [vrac, setVrac] = useState('');
+  const [erreur, setErreur] = useState('');
+  useEffect(() => {
+    if (open) {
+      setF({ titre: '', matiere: '', ...initial, cartes: initial?.cartes?.length ? initial.cartes.map(c => ({ ...c })) : [carteVide(), carteVide()] });
+      setVrac(''); setErreur('');
+    }
+  }, [open, initial]);
+  if (!open || !f) return null;
+  const majC = (i, champ, v) => setF(p => ({ ...p, cartes: p.cartes.map((c, j) => (j === i ? { ...c, [champ]: v } : c)) }));
+  const ajouterVrac = () => {
+    const nouvelles = lireCartesTexte(vrac);
+    if (!nouvelles.length) { setErreur('Une carte par ligne : recto ; verso'); return; }
+    setF(p => ({ ...p, cartes: [...p.cartes.filter(c => c.recto.trim() || c.verso.trim()), ...nouvelles] }));
+    setVrac(''); setErreur('');
+  };
+  const enregistrer = () => {
+    const cartes = f.cartes.map(c => ({ ...c, recto: c.recto.trim(), verso: c.verso.trim() })).filter(c => c.recto || c.verso);
+    if (!f.titre.trim()) { setErreur('Titre manquant'); return; }
+    if (!cartes.length) { setErreur('Aucune carte'); return; }
+    const incompletes = cartes.map((c, i) => (!c.recto || !c.verso ? i + 1 : 0)).filter(Boolean);
+    if (incompletes.length) { setErreur(`Carte${incompletes.length > 1 ? 's' : ''} ${incompletes.join(', ')} : recto et verso`); return; }
+    const maintenant = new Date().toISOString();
+    onSave({ ...f, id: f.id || uid('paquet'), titre: f.titre.trim(), cartes, creeLe: f.creeLe || maintenant, modifieLe: maintenant });
+  };
+  return (
+    <Modal open onClose={onClose} title={f.id ? 'Modifier les flashcards' : 'Nouvelles flashcards'} size="lg"
+      footer={(
+        <>
+          {erreur && <span className="text-xs t-neg" style={{ marginRight: 'auto' }}>{erreur}</span>}
+          <Button variant="secondary" onClick={onClose}>Annuler</Button>
+          <Button onClick={enregistrer}>Enregistrer</Button>
+        </>
+      )}>
+      <div className="flex flex-col gap-4">
+        <div className="f-grid2">
+          <Field label="Titre"><Input value={f.titre} onChange={(e) => setF(p => ({ ...p, titre: e.target.value }))} placeholder="Titre" /></Field>
+          <Field label="Matière" as="div"><MatiereChamp value={f.matiere} onChange={(v) => setF(p => ({ ...p, matiere: v }))} matieres={matieres} /></Field>
+        </div>
+        {f.cartes.map((c, i) => (
+          <div key={c.id} className="fc-edit">
+            <span className="f-num t-muted text-xs fc-num">{i + 1}</span>
+            <textarea className="f-field" rows={2} value={c.recto} placeholder="Recto" onChange={(e) => majC(i, 'recto', e.target.value)} />
+            <textarea className="f-field" rows={2} value={c.verso} placeholder="Verso" onChange={(e) => majC(i, 'verso', e.target.value)} />
+            <IconButton label="Supprimer la carte" danger onClick={() => setF(p => ({ ...p, cartes: p.cartes.filter((_, j) => j !== i) }))}><Trash2 size={14} /></IconButton>
+          </div>
+        ))}
+        <Button variant="secondary" onClick={() => setF(p => ({ ...p, cartes: [...p.cartes, carteVide()] }))}><Plus size={15} /> Carte</Button>
+        <div className="f-inset">
+          <textarea className="f-field f-mono" rows={4} value={vrac} onChange={(e) => setVrac(e.target.value)} placeholder={'Bilan ; Photographie du patrimoine à une date\nActif ; Ce que possède l’entreprise'} style={{ fontSize: 12 }} />
+          <Button variant="secondary" size="sm" className="self-start" onClick={ajouterVrac} disabled={!vrac.trim()}><Plus size={14} /> Ajouter ces cartes</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+};
+
+const ImportCartes = ({ open, matieres, ressources, onImport, onClose }) => {
+  const [texte, setTexte] = useState('');
+  const [matiere, setMatiere] = useState('');
+  useEffect(() => { if (open) { setTexte(''); setMatiere(''); } }, [open]);
+  const analyse = useMemo(() => {
+    if (!texte.trim()) return { paquets: [], erreur: '' };
+    try { const paquets = lirePaquets(texte); return { paquets, erreur: paquets.length ? '' : 'Aucune carte exploitable' }; } catch (e) { return { paquets: [], erreur: e.message }; }
+  }, [texte]);
+  if (!open) return null;
+  const choisir = async (e) => {
+    const liste = Array.from(e.target.files || []);
+    e.target.value = '';
+    const textes = [];
+    for (const f of liste) textes.push(await lireFichierTexte(f));
+    setTexte(textes.join('\n'));
+  };
+  const importer = () => {
+    const maintenant = new Date().toISOString();
+    onImport(analyse.paquets.map(p => {
+      const r = trouverRessource(ressources, p.matiere);
+      return { ...p, id: uid('paquet'), matiere: matiere || (r ? r.code : p.matiere), creeLe: maintenant, modifieLe: maintenant };
+    }));
+  };
+  const nb = analyse.paquets.reduce((s, p) => s + p.cartes.length, 0);
+  return (
+    <Modal open onClose={onClose} title="Importer des flashcards" size="md"
+      footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button onClick={importer} disabled={!analyse.paquets.length}>Importer {nb ? pluriel(nb, 'carte') : ''}</Button></>}>
+      <div className="flex flex-col gap-4">
+        <label className="f-drop">
+          <FolderOpen size={16} /> Fichiers .json, .txt, .csv
+          <input type="file" accept=".json,application/json,.txt,.csv,.tsv" multiple onChange={choisir} hidden />
+        </label>
+        <Field label="Cartes">
+          <textarea className="f-field f-mono" rows={9} value={texte} onChange={(e) => setTexte(e.target.value)} placeholder={'recto ; verso\nou { "titre": "…", "cartes": [ { "recto": "…", "verso": "…" } ] }'} style={{ fontSize: 12 }} />
+        </Field>
+        {analyse.erreur && <p className="text-xs t-neg">{analyse.erreur}</p>}
+        <Field label="Matière" as="div">
+          <SelectMatiere value={matiere} onChange={setMatiere} ressources={matieres.ressources} libres={matieres.libres} />
+        </Field>
+        {analyse.paquets.length > 0 && (
+          <div className="f-box">
+            {analyse.paquets.map((p, i) => (
+              <div key={i} className="f-ln">
+                <Layers size={15} className="t-muted shrink-0" />
+                <span className="flex-1 min-w-0 truncate t-ink">{p.titre}</span>
+                <span className="t-muted f-num text-xs">{pluriel(p.cartes.length, 'carte')}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+};
+
+// ---------- Liste ----------
+const CartesView = ({ data, commit, focus, signal }) => {
+  const matieres = useMatieres(data);
+  const [filtre, setFiltre] = useState(() => (focus && focus.view === 'cartes' && focus.matiere) || 'all');
+  const [q, setQ] = useState('');
+  const [joue, setJoue] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const [imp, setImp] = useState(false);
+  const [suppr, setSuppr] = useState(null);
+  const paquets = data.flashcards || [];
+
+  const vu = useRef(signal.n);
+  useEffect(() => {
+    if (signal.n === vu.current) return;
+    vu.current = signal.n;
+    if (signal.type === 'add') setEdit({ matiere: filtre !== 'all' ? filtre : '' });
+    if (signal.type === 'import') setImp(true);
+  }, [signal, filtre]);
+
+  const filtres = paquets
+    .filter(x => filtre === 'all' || infoMatiere(data.ressources, x.matiere).cle === infoMatiere(data.ressources, filtre).cle)
+    .filter(x => !q.trim() || norm(x.titre).includes(norm(q)) || x.cartes.some(c => norm(`${c.recto} ${c.verso}`).includes(norm(q))))
+    .sort((a, b) => nbAReviser(b) - nbAReviser(a) || String(b.modifieLe || '').localeCompare(String(a.modifieLe || '')));
+  const groupes = grouperParMatiere(filtres, data.ressources);
+  const paquetJoue = joue === 'mix'
+    ? { id: 'mix', titre: `Révision · ${filtre === 'all' ? 'toutes les cartes' : infoMatiere(data.ressources, filtre).nom}`, matiere: filtre === 'all' ? '' : filtre, cartes: filtres.flatMap(p => p.cartes) }
+    : joue ? paquets.find(x => x.id === joue) : null;
+  const attente = (data.demandesQcm || []).filter(d => d.type === 'cartes');
+
+  const noter = (carteId, note) => commit(d => ({
+    ...d,
+    flashcards: (d.flashcards || []).map(p => {
+      if (!p.cartes.some(c => c.id === carteId)) return p;
+      return {
+        ...p,
+        cartes: p.cartes.map(c => {
+          if (c.id !== carteId) return c;
+          const boite = note === 'su' ? Math.min(BOITE_MAX, (c.boite || 1) + 1) : note === 'difficile' ? Math.max(1, c.boite || 1) : 1;
+          const prochaine = new Date();
+          prochaine.setDate(prochaine.getDate() + (note === 'rate' ? 0 : DELAIS_BOITES[boite]));
+          prochaine.setHours(4, 0, 0, 0);
+          return { ...c, boite, vu: (c.vu || 0) + 1, ok: (c.ok || 0) + (note === 'su' ? 1 : 0), prochaine: prochaine.toISOString() };
+        }),
+      };
+    }),
+  }));
+  const enregistrer = (p) => {
+    commit(d => ({ ...d, flashcards: (d.flashcards || []).some(x => x.id === p.id) ? d.flashcards.map(x => (x.id === p.id ? p : x)) : [...(d.flashcards || []), p] }));
+    setEdit(null);
+  };
+  const totalDues = filtres.reduce((s, p) => s + nbAReviser(p), 0);
+
+  return (
+    <div className="flex flex-col gap-4">
+      <Card className="overflow-hidden">
+        <div className="f-toolbar">
+          <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher une carte" style={{ flex: '1 1 220px' }} />
+          <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
+          {filtres.length > 1 && totalDues > 0 && <Button variant="secondary" onClick={() => setJoue('mix')}><Shuffle size={14} /> Tout réviser · {totalDues}</Button>}
+        </div>
+        {attente.map(d => (
+          <div key={d.id} className="q-row f-row f-line q-attente">
+            <span className="q-play"><Sparkles size={14} /></span>
+            <span className="l-lib">
+              <span className="truncate t-ink font-medium">{d.titre}</span>
+              <span className="t-muted text-xs">Flashcards en préparation</span>
+            </span>
+            <span />
+            <span />
+          </div>
+        ))}
+        {filtres.length === 0 ? (
+          <Vide action={!paquets.length && (
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="secondary" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
+              <Button onClick={() => setEdit({})}><Plus size={15} /> Flashcards</Button>
+            </div>
+          )}>Aucune flashcard</Vide>
+        ) : groupes.map(g => (
+          <div key={g.info.cle}>
+            <div className="f-group-h">
+              <Matiere info={g.info} />
+              <span className="t-muted f-num text-xs">{g.items.length}</span>
+            </div>
+            {g.items.map((p, i) => {
+              const dues = nbAReviser(p);
+              const sues = nbSues(p);
+              return (
+                <div key={p.id} className={`q-row f-row ${i > 0 ? 'f-line' : ''}`}>
+                  <button type="button" className="q-play no-touch-grow" onClick={() => setJoue(p.id)} aria-label={`Réviser ${p.titre}`}><Layers size={14} /></button>
+                  <button type="button" className="l-lib text-left" onClick={() => setJoue(p.id)}>
+                    <span className="truncate t-ink font-medium">{p.titre}</span>
+                    <span className="t-muted text-xs f-num truncate">{pluriel(p.cartes.length, 'carte')}{sues ? ` · ${sues} sue${sues > 1 ? 's' : ''}` : ''}</span>
+                    <span className="q-mini"><span style={{ width: `${p.cartes.length ? Math.round((sues / p.cartes.length) * 100) : 0}%` }} /></span>
+                  </button>
+                  {dues ? <span className="f-badge f-num f-b-wait">{dues} à réviser</span> : <span className="f-badge f-b-ok">À jour</span>}
+                  <RowActions onEdit={() => setEdit(p)} onDelete={() => setSuppr(p)}>
+                    <IconButton label="Exporter" onClick={() => telecharger(`${nomFichier(p.titre)}.json`, exporterPaquet(p))} className="only-desk-i"><Download size={14} /></IconButton>
+                  </RowActions>
+                </div>
+              );
+            })}
+          </div>
+        ))}
+      </Card>
+
+      {paquetJoue && <CartesSession key={paquetJoue.id} paquet={paquetJoue} ressources={data.ressources} onNoter={noter} onClose={() => setJoue(null)} />}
+      <PaquetEditeur open={!!edit} initial={edit} matieres={matieres} onSave={enregistrer} onClose={() => setEdit(null)} />
+      <ImportCartes open={imp} matieres={matieres} ressources={data.ressources} onClose={() => setImp(false)}
+        onImport={(liste) => { commit(d => ({ ...d, flashcards: [...(d.flashcards || []), ...liste] })); setImp(false); }} />
+      <Confirm open={!!suppr} title="Supprimer les flashcards" onClose={() => setSuppr(null)}
+        message={suppr ? `Supprimer « ${suppr.titre} » ?` : ''}
+        onConfirm={() => { const id = suppr.id; commit(d => ({ ...d, flashcards: (d.flashcards || []).filter(x => x.id !== id) })); setSuppr(null); }} />
     </div>
   );
 };
@@ -3459,8 +4124,18 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 
 /* Emploi du temps */
 .edt-nav { display: flex; align-items: center; gap: 4px; }
-.edt-sem { height: 32px; min-width: 132px; padding: 0 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; }
+.edt-sem { height: 32px; width: 150px; padding: 0 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; }
 .edt-sem:hover { background: var(--hover); }
+.edt-outils { flex-wrap: nowrap !important; }
+.edt-outils .edt-vide { visibility: hidden; pointer-events: none; }
+@media (max-width: 760px) {
+  .edt-outils { width: 100%; gap: 6px !important; }
+  .edt-outils .edt-nav { flex: 1 1 auto; min-width: 0; }
+  .edt-outils .edt-sem { flex: 1 1 auto; width: auto; min-width: 0; padding: 0 6px; }
+  .edt-outils .edt-vide { display: none; }
+  .edt-outils .f-seg { flex: 0 0 auto; }
+  .edt-outils .f-seg > button { padding: 0 9px; }
+}
 .edt-days { display: grid; gap: 6px; }
 .edt-day {
   display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 7px 0 6px; min-width: 0;
@@ -3587,6 +4262,54 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 .q-row { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px; min-height: 60px; padding: 8px 10px 8px 16px; }
 .q-play { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0 0 0 2px; border: 0; border-radius: 50%; background: var(--primary); color: var(--on-primary); }
 .q-play:hover { background: var(--primary-h); }
+.q-mini { display: block; height: 3px; margin-top: 4px; max-width: 160px; border-radius: 2px; background: var(--line-soft); overflow: hidden; }
+.q-mini > span { display: block; height: 100%; background: var(--m-ok); border-radius: 2px; }
+
+/* Séance de QCM */
+.qs-maitrise { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.qs-opts .f-ln { flex-wrap: wrap; row-gap: 6px; }
+.qs-opts .f-seg { max-width: 100%; }
+.qs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.qs-chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-3); font-size: 12px; }
+.qs-chip span { color: var(--faint); }
+.qs-chip.on { border-color: var(--ink); background: var(--primary); color: var(--on-primary); }
+.qs-chip.on span { color: var(--on-primary); opacity: .7; }
+.qs-chrono { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--n-bg); color: var(--n-ink); }
+.qs-chrono.urgent { background: var(--neg-bg); color: var(--neg-ink); }
+.qs-grille { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+.qs-case { width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--muted); font-size: 12px; }
+.qs-case.rep { background: var(--n-bg); color: var(--ink); }
+.qs-case.on { border-color: var(--ink); box-shadow: 0 0 0 1px var(--ink); color: var(--ink); }
+.qs-theme { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 0; font-size: 13px; }
+.qs-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; color: #fff; }
+.qs-mark.ok { background: var(--m-ok); } .qs-mark.ko { background: #be123c; }
+.qs-rep { display: inline-flex; align-items: flex-start; gap: 6px; padding-left: 26px; }
+.qs-rep svg { margin-top: 3px; flex: none; }
+.qz-score .ml-auto { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Flashcards */
+.fc-boites { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); }
+.fc-boite { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.fc-barre { display: flex; align-items: flex-end; width: 100%; max-width: 34px; height: 54px; border-radius: 5px; background: var(--line-soft); overflow: hidden; }
+.fc-barre > span { display: block; width: 100%; background: var(--ink); border-radius: 5px; }
+.fc-carte { display: flex; flex-direction: column; justify-content: center; gap: 16px; min-height: 260px; padding: 28px 22px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); text-align: center; box-shadow: 0 1px 2px rgba(28, 25, 23, .05); transition: border-color .15s; }
+.fc-carte:hover { border-color: var(--line-strong); }
+.fc-face { display: block; }
+.fc-txt { font-size: 18px; font-weight: 600; line-height: 1.45; color: var(--ink); white-space: pre-wrap; }
+.fc-verso .fc-txt { font-size: 16px; font-weight: 400; color: var(--ink-2); }
+.fc-sep { display: block; height: 1px; margin: 0 auto; width: 60%; background: var(--line); }
+.fc-notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.fc-note { height: 44px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); font-size: 14px; font-weight: 600; }
+.fc-note.rate { color: var(--neg); } .fc-note.rate:hover { background: var(--neg-bg); }
+.fc-note.difficile { color: var(--warn); } .fc-note.difficile:hover { background: var(--warn-bg); }
+.fc-note.su { border-color: var(--m-ok); background: var(--m-ok); color: #fff; } .fc-note.su:hover { filter: brightness(1.05); }
+.fc-edit { display: grid; grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1fr) auto; align-items: start; gap: 8px; }
+.fc-num { padding-top: 10px; text-align: right; }
+@media (max-width: 640px) {
+  .fc-edit { grid-template-columns: 18px minmax(0, 1fr) auto; }
+  .fc-edit textarea:nth-of-type(2) { grid-column: 2; }
+  .fc-carte { min-height: 220px; }
+}
 
 /* Fiches */
 .fe-zone { min-height: 46vh; padding: 12px; font-size: 14px; line-height: 1.6; }
@@ -3906,7 +4629,7 @@ const NAV = [
   { id: 'ressources', label: 'Ressources', court: 'Ressources', icon: Library },
   { id: 'obsidian', label: 'Obsidian', court: 'Obsidian', icon: Gem },
 ];
-const SOUS_RESSOURCES = ['fiches', 'qcm', 'podcasts'];
+const SOUS_RESSOURCES = ['fiches', 'qcm', 'cartes', 'podcasts'];
 
 function AppInner() {
   // Mobile : pas de zoom, plein écran
@@ -4215,11 +4938,12 @@ function AppInner() {
   };
 
   // QCM générés par l'IA à partir d'une fiche ou d'une note Obsidian (traités par le robot)
-  const genererQcm = ({ titre, matiere, contenu, source }) => {
+  const genererQcm = ({ type = 'qcm', titre, matiere, contenu, source }) => {
     const texte = String(contenu || '').trim();
     const id = uid('ia');
-    commit(d => ({ ...d, demandesQcm: [...(d.demandesQcm || []), { id, titre: titre || 'Fiche', matiere: matiere || '', source: source || '', contenu: texte.slice(0, 20000), nb: texte.length < 1500 ? 6 : 10, creeLe: new Date().toISOString() }] }));
-    montrer('QCM en préparation');
+    const nb = type === 'cartes' ? (texte.length < 1500 ? 10 : 20) : (texte.length < 1500 ? 6 : 10);
+    commit(d => ({ ...d, demandesQcm: [...(d.demandesQcm || []), { id, type, titre: titre || 'Fiche', matiere: matiere || '', source: source || '', contenu: texte.slice(0, 20000), nb, creeLe: new Date().toISOString() }] }));
+    montrer(type === 'cartes' ? 'Flashcards en préparation' : 'QCM en préparation');
     relancerRobot();
   };
   useEffect(() => {
@@ -4229,9 +4953,17 @@ function AppInner() {
     if (!finies.length) return;
     const maintenant = new Date().toISOString();
     const nouveaux = [];
+    const paquets = [];
     const erreurs = [];
     finies.forEach(dm => {
       const r = resultats.find(x => x.id === dm.id);
+      if (dm.type === 'cartes') {
+        const cartes = r.ok && r.cartes && Array.isArray(r.cartes.cartes)
+          ? r.cartes.cartes.map(c => ({ id: uid('carte'), recto: String(c.recto || '').trim(), verso: String(c.verso || '').trim() })).filter(c => c.recto && c.verso) : [];
+        if (cartes.length) paquets.push({ id: `paquet_${dm.id}`, titre: (r.cartes.titre || dm.titre).trim(), matiere: dm.matiere || '', cartes, ia: true, creeLe: maintenant, modifieLe: maintenant });
+        else erreurs.push(r.erreur ? String(r.erreur).replace(/^[\w.-]+ : /, '').slice(0, 120) : dm.titre);
+        return;
+      }
       const qs = r.ok && r.qcm && Array.isArray(r.qcm.questions) ? r.qcm.questions.map(normaliserQuestion).filter(q => q.enonce && q.propositions.length >= 2 && q.reponses.length) : [];
       if (qs.length) {
         nouveaux.push({ id: `qcm_${dm.id}`, titre: (r.qcm.titre || `QCM · ${dm.titre}`).trim(), matiere: dm.matiere || '', questions: qs, tentatives: [], stats: {}, ia: true, creeLe: maintenant, modifieLe: maintenant });
@@ -4240,10 +4972,12 @@ function AppInner() {
     commit(d => ({
       ...d,
       qcms: [...d.qcms, ...nouveaux.filter(n => !d.qcms.some(x => x.id === n.id))],
+      flashcards: [...(d.flashcards || []), ...paquets.filter(n => !(d.flashcards || []).some(x => x.id === n.id))],
       demandesQcm: (d.demandesQcm || []).filter(dm => !finies.some(f => f.id === dm.id)),
     }));
     if (nouveaux.length) montrer(nouveaux.length > 1 ? `${nouveaux.length} QCM prêts` : `QCM prêt : ${nouveaux[0].titre}`);
-    else if (erreurs.length) montrer(`QCM non généré : ${erreurs[0]}`);
+    else if (paquets.length) montrer(`Flashcards prêtes : ${paquets[0].titre}`);
+    else if (erreurs.length) montrer(`Génération impossible : ${erreurs[0]}`);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [edtDistant, data.demandesQcm]);
   const annulerEnvoi = (id) => commit(d => ({ ...d, boiteEnvoi: (d.boiteEnvoi || []).filter(x => x.id !== id) }));
@@ -4341,6 +5075,7 @@ function AppInner() {
     ressources: {
       fiches: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelle fiche', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
       qcm: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouveau QCM', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
+      cartes: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelles flashcards', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
       podcasts: [{ label: 'Nouveau podcast', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
     }[ongletRes] || [],
     obsidian: [],
