@@ -123,13 +123,17 @@
     return { annee: x.getUTCFullYear(), semaine: Math.ceil(((x - debutAnnee) / 86400000 + 1) / 7) };
   };
 
-  const edt = async (base, avant = 2, apres = 12) => {
+  // Jusqu'à la fin de l'année : arrêt après 6 semaines vides d'affilée (les vacances en comptent au plus 2)
+  const edt = async (base, avant = 2, apres = 45) => {
     const vus = new Set();
     const tous = [];
-    for (let k = -avant; k <= apres; k++) {
+    let vides = 0;
+    for (let k = -avant; k <= apres && vides < 6; k++) {
       const { annee, semaine } = semaineISO(new Date(Date.now() + k * 7 * 86400000));
-      bandeau(`Site GEA : emploi du temps (${k + avant + 1}/${avant + apres + 1})…`);
-      for (const c of await semaineEdt(base, `?annee=${annee}&semaine=${semaine}`)) {
+      bandeau(`Site GEA : emploi du temps (semaine ${semaine})…`);
+      const liste = await semaineEdt(base, `?annee=${annee}&semaine=${semaine}`);
+      vides = liste.length || k < 0 ? 0 : vides + 1;
+      for (const c of liste) {
         if (!vus.has(c.id)) { vus.add(c.id); tous.push(c); }
       }
     }
