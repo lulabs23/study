@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 
 // ============================================================
 // ICÔNES (tracés lucide dessinés localement : aucune dépendance)
@@ -58,6 +59,7 @@ const Send = mk(<><path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0
 const CheckCheck = mk(<><path d="M18 6 7 17l-5-5" /><path d="m22 10-7.5 7.5L13 16" /></>);
 const LinkIcon = mk(<><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" /><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" /></>);
 const Clock = mk(<><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></>);
+const Printer = mk(<><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" /><rect x="6" y="14" width="12" height="8" rx="1" /></>);
 const Sparkles = mk(<><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" /><path d="M20 3v4" /><path d="M22 5h-4" /><path d="M4 17v2" /><path d="M5 18H3" /></>);
 const Gem = mk(<><path d="M6 3h12l4 6-10 13L2 9Z" /><path d="M11 3 8 9l4 13 4-13-3-6" /><path d="M2 9h20" /></>);
 
@@ -1961,7 +1963,36 @@ const FicheEditor = ({ open, initial, matieres, onSave, onClose }) => {
   );
 };
 
-const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClose, onGenererQcm }) => {
+// Impression : les fiches sont rendues dans une zone à part, seule visible sur papier
+const ImpressionFiches = ({ fiches, ressources, onFini }) => {
+  useEffect(() => {
+    let fini = false;
+    const terminer = () => { if (!fini) { fini = true; onFini(); } };
+    window.addEventListener('afterprint', terminer);
+    const t = setTimeout(() => { window.print(); setTimeout(terminer, 800); }, 150);
+    return () => { clearTimeout(t); window.removeEventListener('afterprint', terminer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return createPortal(
+    <div className="f-print">
+      {fiches.map(f => {
+        const info = infoMatiere(ressources, f.matiere);
+        return (
+          <article key={f.id} className="f-print-fiche">
+            <header className="f-print-tete">
+              <h1>{f.titre}</h1>
+              <p>{[f.matiere ? info.nom : '', f.modifieLe ? dateCourte(new Date(f.modifieLe)) : ''].filter(Boolean).join(' · ')}</p>
+            </header>
+            <Markdown texte={f.contenu} />
+          </article>
+        );
+      })}
+    </div>,
+    document.body,
+  );
+};
+
+const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClose, onGenererQcm, onImprimer }) => {
   const [masquer, setMasquer] = useState(false);
   if (!fiche) return null;
   const info = infoMatiere(ressources, fiche.matiere);
@@ -1973,6 +2004,7 @@ const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClos
             {masquer ? <EyeOff size={16} /> : <Eye size={16} />}
           </IconButton>
           <IconButton label={fiche.epinglee ? 'Désépingler' : 'Épingler'} onClick={onTogglePin} className={fiche.epinglee ? 'f-ibtn-on' : ''}><Pin size={15} /></IconButton>
+          {onImprimer && fiche.contenu.trim() && <IconButton label="Imprimer" onClick={onImprimer}><Printer size={15} /></IconButton>}
         </>
       )}
       footer={(
@@ -2073,6 +2105,7 @@ const ImportFiches = ({ open, matieres, ressources, onImport, onClose }) => {
 
 const FichesView = ({ data, commit, focus, signal, embedded = false, onGenererQcm }) => {
   const matieres = useMatieres(data);
+  const [impression, setImpression] = useState(null);
   const [q, setQ] = useState('');
   const [filtre, setFiltre] = useState(() => (focus && focus.view === 'fiches' && focus.matiere) || 'all');
   const [lue, setLue] = useState(null);
@@ -2114,6 +2147,10 @@ const FichesView = ({ data, commit, focus, signal, embedded = false, onGenererQc
         <div className="f-toolbar">
           <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher dans les fiches" style={{ flex: '1 1 220px' }} />
           <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
+          {filtrees.some(f => f.contenu.trim()) && (
+            <IconButton label={`Imprimer ${filtrees.length > 1 ? `les ${filtrees.length} fiches` : 'la fiche'}`} className="f-ibtn-bd"
+              onClick={() => setImpression(filtrees.filter(f => f.contenu.trim()))}><Printer size={15} /></IconButton>
+          )}
         </div>
         {filtrees.length === 0 ? (
           <Vide action={!data.fiches.length && (
@@ -2145,7 +2182,8 @@ const FichesView = ({ data, commit, focus, signal, embedded = false, onGenererQc
         ))}
       </Card>
 
-      <FicheLecteur fiche={ficheLue} ressources={data.ressources} onClose={() => setLue(null)} onGenererQcm={onGenererQcm ? (d) => { onGenererQcm(d); setLue(null); } : null}
+      {impression && <ImpressionFiches fiches={impression} ressources={data.ressources} onFini={() => setImpression(null)} />}
+      <FicheLecteur fiche={ficheLue} ressources={data.ressources} onClose={() => setLue(null)} onImprimer={() => ficheLue && setImpression([ficheLue])} onGenererQcm={onGenererQcm ? (d) => { onGenererQcm(d); setLue(null); } : null}
         onEdit={() => { setEdit(ficheLue); setLue(null); }}
         onDelete={() => setSuppr(ficheLue)}
         onTogglePin={() => commit(d => ({ ...d, fiches: d.fiches.map(f => (f.id === ficheLue.id ? { ...f, epinglee: !f.epinglee } : f)) }))} />
@@ -4416,6 +4454,28 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 
 /* Podcasts */
 .pd-audio { width: 100%; }
+
+/* Impression des fiches */
+.f-print { display: none; }
+@media print {
+  @page { margin: 15mm 14mm; }
+  :root, :root[data-theme] { color-scheme: light !important; --bg: #fff !important; }
+  html, body { background: #fff !important; }
+  body > *:not(.f-print) { display: none !important; }
+  .f-print {
+    display: block !important; color: #111; background: #fff; font-size: 11pt; line-height: 1.5;
+    --ink: #111; --ink-2: #222; --ink-3: #333; --muted: #555; --faint: #777;
+    --line: #ccc; --line-soft: #e5e5e5; --line-strong: #999; --surface: #fff; --surface-2: #f6f6f6;
+    --hover: #f2f2f2; --n-bg: #eee; --n-ink: #333; --mark: rgba(252, 211, 77, 0.6);
+  }
+  .f-print-fiche + .f-print-fiche { break-before: page; }
+  .f-print-tete { margin-bottom: 14pt; padding-bottom: 8pt; border-bottom: 1.5pt solid #111; }
+  .f-print-tete h1 { margin: 0; font-size: 18pt; font-weight: 700; color: #111; }
+  .f-print-tete p { margin: 3pt 0 0; font-size: 9.5pt; color: #555; }
+  .f-print table, .f-print blockquote, .f-print pre, .f-print li { break-inside: avoid; }
+  .f-print h1, .f-print h2, .f-print h3 { break-after: avoid; }
+  .f-print * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
 .q-attente { pointer-events: none; }
 .q-attente .q-play { opacity: .6; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
