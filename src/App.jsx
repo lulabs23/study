@@ -251,7 +251,7 @@ const semestreGEA_S1 = () => ({
   nom: 'S1',
   annee: '2026-2027',
   ues: UES_GEA_S1.map(([code, nom, res]) => ({
-    id: uid('ue'), code, nom, ects: 10, bonus: 0, malus: 0,
+    id: uid('ue'), code, nom, ects: 10, bonus: 0,
     ressources: res.map(([c, coef]) => ({ code: c, coef })),
   })),
 });
@@ -293,6 +293,12 @@ const migrer = (d) => {
   if (!out.ressourcesS2) { out.ressources = ajouterRessourcesS2(out.ressources); out.ressourcesS2 = true; }
   if (!out.semestres.length) out.semestres = base.semestres;
   if (!out.semestres.some(s => s.id === out.semestreActif)) out.semestreActif = out.semestres[out.semestres.length - 1].id;
+  // Malus : porté par le semestre et appliqué à toutes ses UE
+  out.semestres = out.semestres.map(s => {
+    if (s.malus !== undefined) return s;
+    const m = Math.max(0, ...(s.ues || []).map(u => parseNum(u.malus) || 0));
+    return { ...s, malus: m || '', ues: (s.ues || []).map(({ malus, ...u }) => u) };
+  });
   out.qcms = out.qcms.map(q => ({ tentatives: [], ...q, questions: (q.questions || []).map(x => ({ id: x.id || uid('q'), ...x })) }));
   return out;
 };
@@ -331,8 +337,8 @@ const evalsParRessource = (evaluations, semestreId) => {
 
 // Moyenne d'UE et note uniforme à obtenir sur tout ce qui reste à évaluer pour atteindre 10.
 // Une ressource sans évaluation prévue compte comme entièrement à venir.
-const statsUE = (ue, evalsMap) => {
-  const bonus = parseNum(ue.bonus) || 0, malus = parseNum(ue.malus) || 0;
+const statsUE = (ue, evalsMap, malusSemestre) => {
+  const bonus = parseNum(ue.bonus) || 0, malus = parseNum(malusSemestre) || 0;
   let s = 0, c = 0, fixe = 0, variable = 0, total = 0;
   for (const r of ue.ressources) {
     const coefR = parseNum(r.coef) || 0;
@@ -562,23 +568,26 @@ const fusionnerCours = (zimbra, gea, ics) => {
 // Renvoie la nouvelle liste d'évaluations, ou null si rien ne change.
 const synchroExamens = (d, cours) => {
   const ignores = new Set(d.examensIgnores || []);
-  const semPour = (code) => d.semestres.find(s => s.id === d.semestreActif && s.ues.some(u => u.ressources.some(r => r.code === code)))
-    || d.semestres.find(s => s.ues.some(u => u.ressources.some(r => r.code === code)));
+  const contient = (s, code) => s.ues.some(u => u.ressources.some(r => r.code === code));
+  const dansDates = (s, date) => date && s.debut && s.fin && String(date).slice(0, 10) >= s.debut && String(date).slice(0, 10) <= s.fin;
+  const semPour = (code, date) => d.semestres.find(s => dansDates(s, date) && contient(s, code))
+    || d.semestres.find(s => s.id === d.semestreActif && contient(s, code))
+    || d.semestres.find(s => contient(s, code));
   const voulues = new Map();
   for (const e of (d.gea && d.gea.evaluations) || []) {
     const r = trouverRessource(d.ressources, e.module) || ressourceDuTitre(e.module || '', '', d.ressources);
-    const sem = r && semPour(r.code);
-    if (!sem) continue;
     const date = e.date || (e.entre && e.entre[0]) || null;
+    const sem = r && semPour(r.code, date ? toISODate(new Date(date)) : null);
+    if (!sem) continue;
     voulues.set(e.id, { ressource: r.code, semestreId: sem.id, libelle: e.libelle || 'Évaluation', date: date ? toISODate(new Date(date)) : '' });
   }
   const valeurs = () => [...voulues.values()];
   for (const c of cours) {
     if (!c.examen || c.masque || !c.code) continue;
     if (String(c.id).startsWith('geaeval_')) continue;
-    const sem = semPour(c.code);
-    if (!sem) continue;
     const jour = toISODate(c.debut);
+    const sem = semPour(c.code, jour);
+    if (!sem) continue;
     if (valeurs().some(v => v.ressource === c.code && v.date === jour)) continue;
     voulues.set(`edt:${c.id}`, { ressource: c.code, semestreId: sem.id, libelle: c.libelleExamen || 'Examen', date: jour });
   }
@@ -1583,7 +1592,7 @@ const NotesView = ({ data, commit, focus, signal }) => {
   const sem = data.semestres.find(s => s.id === data.semestreActif) || data.semestres[0];
   const evalsMap = useMemo(() => evalsParRessource(data.evaluations, sem.id), [data.evaluations, sem.id]);
   const resParCode = useMemo(() => Object.fromEntries(data.ressources.map(r => [r.code, r])), [data.ressources]);
-  const stats = sem.ues.map(ue => ({ ue, ...statsUE(ue, evalsMap) }));
+  const stats = sem.ues.map(ue => ({ ue, ...statsUE(ue, evalsMap, sem.malus) }));
   const moyennes = stats.map(s => s.moyenne).filter(m => m !== null);
   const moyGen = moyennes.length ? moyennes.reduce((a, b) => a + b, 0) / moyennes.length : null;
   const validees = stats.filter(s => s.moyenne !== null && s.moyenne >= 10).length;
@@ -1592,6 +1601,7 @@ const NotesView = ({ data, commit, focus, signal }) => {
   const [ouverts, setOuverts] = useState(() => new Set(focus && focus.view === 'notes' && focus.matiere ? [focus.matiere] : []));
   const [form, setForm] = useState(null);
   const [maquette, setMaquette] = useState(false);
+  const [reglerSem, setReglerSem] = useState(false);
   const [suppr, setSuppr] = useState(null);
 
   const vu = useRef(signal.n);
@@ -1626,7 +1636,13 @@ const NotesView = ({ data, commit, focus, signal }) => {
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader title="Notes" meta={`${sem.nom}${sem.annee ? ' · ' + sem.annee : ''}`}>
+      <PageHeader title="Notes" meta={(
+        <button type="button" className="n-sem no-touch-grow" onClick={() => setReglerSem(true)} title="Dates du semestre">
+          <CalendarDays size={14} />
+          <span>{sem.nom}{sem.debut && sem.fin ? ` · ${periodeSemestre(sem)}` : sem.annee ? ` · ${sem.annee}` : ''}</span>
+          {parseNum(sem.malus) ? <span className="t-neg">· malus {fmtNote(parseNum(sem.malus))}</span> : null}
+        </button>
+      )}>
         {data.semestres.length > 1 && (
           <Seg label="Semestre" value={sem.id} onChange={choisirSemestre} options={data.semestres.map(s => ({ id: s.id, label: s.nom }))} />
         )}
@@ -1664,10 +1680,10 @@ const NotesView = ({ data, commit, focus, signal }) => {
                 <span className={`f-num n-moy ${clsNote(s.moyenne)}`}>{fmtNote(s.moyenne)}</span>
               </span>
             </div>
-            {(parseNum(ue.bonus) || parseNum(ue.malus)) ? (
+            {(parseNum(ue.bonus) || parseNum(sem.malus)) ? (
               <div className="n-bm f-num">
                 {parseNum(ue.bonus) ? <span>Bonus {fmtNote(parseNum(ue.bonus))}</span> : null}
-                {parseNum(ue.malus) ? <span>Malus {fmtNote(parseNum(ue.malus))}</span> : null}
+                {parseNum(sem.malus) ? <span>Malus {fmtNote(parseNum(sem.malus))}</span> : null}
               </div>
             ) : null}
             {ue.ressources.map((r, i) => {
@@ -1753,7 +1769,35 @@ const NotesView = ({ data, commit, focus, signal }) => {
       <Confirm open={!!suppr} title="Supprimer la note" onClose={() => setSuppr(null)} onConfirm={supprimer}
         message={suppr ? `Supprimer « ${suppr.libelle || 'Évaluation'} » ?` : ''} />
       <MaquetteModal open={maquette} data={data} commit={commit} onClose={() => setMaquette(false)} />
+      <SemestreModal open={reglerSem} sem={sem} onClose={() => setReglerSem(false)}
+        onSave={(v) => { commit(d => ({ ...d, semestres: d.semestres.map(s => (s.id === sem.id ? { ...s, ...v } : s)) })); setReglerSem(false); }} />
     </div>
+  );
+};
+
+const periodeSemestre = (s) => {
+  const f = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+  return s.debut && s.fin ? `${f(s.debut)} – ${f(s.fin)}` : '';
+};
+
+// Dates et malus du semestre, modifiables depuis l'en-tête des notes
+const SemestreModal = ({ open, sem, onSave, onClose }) => {
+  const [f, setF] = useState(null);
+  useEffect(() => { if (open) setF({ debut: sem.debut || '', fin: sem.fin || '', malus: sem.malus ?? '' }); }, [open, sem]);
+  if (!open || !f) return null;
+  const malus = String(f.malus).trim() === '' ? '' : parseNum(f.malus);
+  const erreur = (f.debut && f.fin && f.fin < f.debut) || malus === null;
+  return (
+    <Modal open onClose={onClose} title={sem.nom || 'Semestre'} size="sm"
+      footer={<><Button variant="secondary" onClick={onClose}>Annuler</Button><Button onClick={() => onSave({ debut: f.debut, fin: f.fin, malus: malus === '' ? '' : malus })} disabled={erreur}>Enregistrer</Button></>}>
+      <div className="flex flex-col gap-4">
+        <div className="f-grid2">
+          <Field label="Début"><Input type="date" value={f.debut} onChange={(e) => setF(p => ({ ...p, debut: e.target.value }))} /></Field>
+          <Field label="Fin"><Input type="date" value={f.fin} min={f.debut || undefined} onChange={(e) => setF(p => ({ ...p, fin: e.target.value }))} /></Field>
+        </div>
+        <Field label="Malus"><Input value={f.malus} inputMode="decimal" placeholder="0" onChange={(e) => setF(p => ({ ...p, malus: e.target.value }))} /></Field>
+      </div>
+    </Modal>
   );
 };
 
@@ -1778,7 +1822,7 @@ const MaquetteModal = ({ open, data, commit, onClose }) => {
     const n = d.semestres.length + 1;
     const s = copie
       ? { ...JSON.parse(JSON.stringify(sem)), id: uid('sem'), nom: `S${n}`, ues: sem.ues.map(u => ({ ...JSON.parse(JSON.stringify(u)), id: uid('ue') })) }
-      : { id: uid('sem'), nom: `S${n}`, annee: sem.annee || '', ues: [] };
+      : { id: uid('sem'), nom: `S${n}`, annee: sem.annee || '', malus: '', ues: [] };
     setD(prev => ({ ...prev, semestres: [...prev.semestres, s], actif: s.id }));
   };
   const supprimerSemestre = () => {
@@ -1818,6 +1862,9 @@ const MaquetteModal = ({ open, data, commit, onClose }) => {
             <div className="f-grid2">
               <Field label="Nom"><Input value={sem.nom} onChange={(e) => majSem(s => ({ ...s, nom: e.target.value }))} /></Field>
               <Field label="Année"><Input value={sem.annee || ''} onChange={(e) => majSem(s => ({ ...s, annee: e.target.value }))} placeholder="2026-2027" /></Field>
+              <Field label="Début"><Input type="date" value={sem.debut || ''} onChange={(e) => majSem(s => ({ ...s, debut: e.target.value }))} /></Field>
+              <Field label="Fin"><Input type="date" value={sem.fin || ''} onChange={(e) => majSem(s => ({ ...s, fin: e.target.value }))} /></Field>
+              <Field label="Malus"><Input value={sem.malus ?? ''} inputMode="decimal" placeholder="0" onChange={(e) => majSem(s => ({ ...s, malus: e.target.value }))} /></Field>
             </div>
             {sem.ues.map(ue => {
               const somme = ue.ressources.reduce((t, r) => t + (parseNum(r.coef) || 0), 0);
@@ -1827,7 +1874,6 @@ const MaquetteModal = ({ open, data, commit, onClose }) => {
                     <Field label="Code"><Input value={ue.code} onChange={(e) => majUE(ue.id, u => ({ ...u, code: e.target.value }))} /></Field>
                     <Field label="Intitulé"><Input value={ue.nom} onChange={(e) => majUE(ue.id, u => ({ ...u, nom: e.target.value }))} /></Field>
                     <Field label="Bonus"><Input value={ue.bonus ?? ''} inputMode="decimal" onChange={(e) => majUE(ue.id, u => ({ ...u, bonus: e.target.value }))} /></Field>
-                    <Field label="Malus"><Input value={ue.malus ?? ''} inputMode="decimal" onChange={(e) => majUE(ue.id, u => ({ ...u, malus: e.target.value }))} /></Field>
                     <IconButton label="Supprimer l'UE" danger className="mq-del"
                       onClick={() => { if (window.confirm(`Supprimer ${ue.code || 'cette UE'} ?`)) majSem(s => ({ ...s, ues: s.ues.filter(u => u.id !== ue.id) })); }}>
                       <Trash2 size={14} />
@@ -1855,7 +1901,7 @@ const MaquetteModal = ({ open, data, commit, onClose }) => {
                 </div>
               );
             })}
-            <Button variant="secondary" onClick={() => majSem(s => ({ ...s, ues: [...s.ues, { id: uid('ue'), code: `UE${(s.nom || 'S').replace(/\D/g, '') || ''}.${s.ues.length + 1}`, nom: '', ects: 10, bonus: 0, malus: 0, ressources: [] }] }))}>
+            <Button variant="secondary" onClick={() => majSem(s => ({ ...s, ues: [...s.ues, { id: uid('ue'), code: `UE${(s.nom || 'S').replace(/\D/g, '') || ''}.${s.ues.length + 1}`, nom: '', ects: 10, bonus: 0, ressources: [] }] }))}>
               <Plus size={15} /> UE
             </Button>
           </>
@@ -2921,8 +2967,8 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
   const [impression, setImpression] = useState(null);
 
   const nouveau = (t) => setEdit({ type: t, init: { matiere: filtre !== 'all' ? filtre : '' } });
-  const ajouter = () => (type !== 'tout' ? nouveau(type) : setChoix('add'));
-  const importer = () => (type !== 'tout' && type !== 'podcasts' ? setImp(type) : setChoix('import'));
+  const ajouter = () => setChoix('add');
+  const importer = () => setChoix('import');
   const vu = useRef(signal.n);
   useEffect(() => {
     if (signal.n === vu.current) return;
@@ -3109,8 +3155,7 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Ressources" meta={archives ? `Archives · ${visibles.length}` : pluriel(visibles.length, 'ressource')}>
-        <Button variant="secondary" className="only-desk" onClick={importer}><Upload size={15} /> Importer</Button>
-        <Button className="only-desk" onClick={ajouter}><Plus size={15} /> {type !== 'tout' ? typeRes(type).un : 'Ressource'}</Button>
+        <Button className="only-desk" onClick={ajouter}><Plus size={15} /> Ressource</Button>
       </PageHeader>
       <Seg fill className="res-seg" label="Type de ressource" value={type} onChange={setType}
         options={[{ id: 'tout', label: 'Tout', count: base.length || undefined },
@@ -3135,12 +3180,7 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
           )}
         </div>
         {visibles.length === 0 ? (
-          <Vide action={!archives && !tous.length && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="secondary" onClick={importer}><Upload size={15} /> Importer</Button>
-              <Button onClick={ajouter}><Plus size={15} /> Ressource</Button>
-            </div>
-          )}>{archives ? 'Aucune archive' : 'Aucune ressource'}</Vide>
+          <Vide action={!archives && !tous.length && <Button onClick={ajouter}><Plus size={15} /> Ressource</Button>}>{archives ? 'Aucune archive' : 'Aucune ressource'}</Vide>
         ) : groupes.map(g => (
           <div key={g.info.cle}>
             <div className="f-group-h">
@@ -3181,16 +3221,20 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
         onImport={(liste) => { commit(d => ({ ...d, flashcards: [...(d.flashcards || []), ...liste] })); setImp(null); }} />
 
       {choix && (
-        <Modal open onClose={() => setChoix(null)} title={choix === 'import' ? 'Importer' : 'Nouvelle ressource'} size="sm">
-          <div className="res-choix">
-            {TYPES_RESSOURCES.filter(t => choix !== 'import' || t.id !== 'podcasts').map(t => {
-              const Ic = t.icon;
-              return (
-                <button key={t.id} type="button" className="res-choix-b" onClick={() => { const c = choix; setChoix(null); if (c === 'import') setImp(t.id); else nouveau(t.id); }}>
-                  <Ic size={22} strokeWidth={1.7} /><span>{t.un}</span>
-                </button>
-              );
-            })}
+        <Modal open onClose={() => setChoix(null)} title="Ajouter une ressource" size="sm">
+          <div className="flex flex-col gap-4">
+            <Seg fill label="Action" value={choix} onChange={setChoix}
+              options={[{ id: 'add', label: 'Créer', icon: <Plus size={15} /> }, { id: 'import', label: 'Importer', icon: <Upload size={15} /> }]} />
+            <div className="res-choix">
+              {TYPES_RESSOURCES.filter(t => choix !== 'import' || t.id !== 'podcasts').map(t => {
+                const Ic = t.icon;
+                return (
+                  <button key={t.id} type="button" className={`res-choix-b ${type === t.id ? 'on' : ''}`} onClick={() => { const c = choix; setChoix(null); if (c === 'import') setImp(t.id); else nouveau(t.id); }}>
+                    <Ic size={22} strokeWidth={1.7} /><span>{t.un}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </Modal>
       )}
@@ -4535,15 +4579,22 @@ const SettingsModal = ({
   </Modal>
 );
 
-// Identité tirée de la signature Zimbra (nom, formation, coordonnées)
+// Identité tirée de la signature Zimbra : nom et formation en quelques mots (« BUT1 GEA · IUT de Caen »)
 const lireIdentite = (signature, repli) => {
   const lignes = String(signature || '').split('\n').map(l => l.trim()).filter(Boolean);
   const nom = lignes[0] && lignes[0].length <= 40 && !/[@\d/]/.test(lignes[0]) ? lignes[0] : (repli || 'Profil');
-  const formation = lignes[1] && !/@|^https?:|^\+?\d/.test(lignes[1]) ? lignes[1] : '';
-  const email = lignes.find(l => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(l)) || '';
-  const tel = lignes.find(l => /^\+?[\d\s().-]{8,}$/.test(l)) || '';
+  const brute = lignes[1] && !/@|^https?:|^\+?\d/.test(lignes[1]) ? lignes[1] : '';
+  let bio = '';
+  if (brute) {
+    const formation = (brute.match(/\b(BUT|BTS|DUT|Licence|Master|L[1-3]|M[12])\s*\d?\s*(?:[A-Z]{2,}\b)?/) || [])[0];
+    const ville = (brute.match(/(?:Pôle|Campus|Site)\s+de\s+([\p{Lu}][\p{L}-]+)/u) || [])[1];
+    const etab = /\bIUT\b/.test(brute) ? 'IUT' : /universit/i.test(brute) ? 'Université' : '';
+    bio = formation
+      ? [formation.replace(/\s+/g, ' ').trim(), etab && ville ? `${etab} de ${ville}` : ville || etab].filter(Boolean).join(' · ')
+      : brute.replace(/\s*\([^)]*\)/g, '').replace(/\s*\|\s*/g, ' · ').replace(/^[ÉE]tudiante?\s+en\s+/i, '').trim();
+  }
   const initiales = nom.split(/\s+/).filter(Boolean).slice(0, 2).map(m => m[0].toUpperCase()).join('');
-  return { nom, formation, email, tel, initiales };
+  return { nom, bio, initiales };
 };
 
 const ProfilModal = ({
@@ -4567,34 +4618,31 @@ const ProfilModal = ({
     try { await navigator.clipboard.writeText(gistId); setCopie(true); setTimeout(() => setCopie(false), 1500); } catch { /* presse-papiers indisponible */ }
   };
   const id = lireIdentite(signature, gistUser);
-  const synchroLabel = syncStatus === 'saving' ? 'Sauvegarde…' : syncStatus === 'loading' ? 'Chargement…' : syncStatus === 'error' ? 'Erreur' : horodatage(lastSyncAt);
-  const synchroColor = syncStatus === 'error' ? 'var(--neg)' : (syncStatus === 'saving' || syncStatus === 'loading') ? 'var(--m-wait-2)' : 'var(--m-ok)';
+  const quand = lastSyncAt ? new Date(lastSyncAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '';
+  const etat = syncStatus === 'saving' ? 'Sauvegarde…' : syncStatus === 'loading' ? 'Chargement…' : syncStatus === 'error' ? 'Erreur de synchronisation'
+    : `Synchronisé${quand ? ` · ${quand}` : ''}`;
+  const etatCouleur = syncStatus === 'error' ? 'var(--neg)' : (syncStatus === 'saving' || syncStatus === 'loading') ? 'var(--m-wait-2)' : 'var(--m-ok)';
 
   return (
     <Modal open={open} onClose={onClose} title="Profil" size="md">
       <div className="flex flex-col gap-6">
         <div className="pf-tete">
           <span className="pf-av" aria-hidden="true">{id.initiales || <CircleUser size={22} />}</span>
-          <span className="flex flex-col min-w-0">
+          <span className="flex flex-col min-w-0" style={{ gap: 2 }}>
             <b className="t-ink truncate">{id.nom}</b>
-            {id.formation && <span className="t-muted text-xs pf-form">{id.formation}</span>}
+            {id.bio && <span className="t-muted pf-bio truncate">{id.bio}</span>}
+            {isConnected && (
+              <span className="flex items-center gap-2 f-num pf-etat-l" style={syncStatus === 'error' ? { color: 'var(--neg)' } : undefined}>
+                <span className="f-dot" style={{ background: etatCouleur }} />{etat}
+              </span>
+            )}
           </span>
         </div>
-
-        {(id.email || id.tel) && (
-          <section className="flex flex-col">
-            <TitreSection>Coordonnées</TitreSection>
-            <div className="f-box">
-              {id.email && <Ligne label="E-mail"><span className="t-ink3 truncate">{id.email}</span></Ligne>}
-              {id.tel && <Ligne label="Téléphone"><span className="t-ink3 f-num">{id.tel}</span></Ligne>}
-            </div>
-          </section>
-        )}
 
         <section className="flex flex-col">
           <TitreSection action={!isConnected && (
             <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" className="f-lien">Créer un token</a>
-          )}>Compte GitHub</TitreSection>
+          )}>Synchronisation Gist</TitreSection>
           {!isConnected ? (
             <div className="flex flex-col gap-2">
               <div className="flex gap-2">
@@ -4612,23 +4660,17 @@ const ProfilModal = ({
             </div>
           ) : (
             <div className="f-box">
-              <Ligne label="Compte"><span className="truncate t-ink3">{gistUser || '—'}</span></Ligne>
               <Ligne label="Gist">
-                <button type="button" className="f-copy f-mono no-touch-grow" onClick={copierId} title="Copier l'identifiant">
-                  {copie ? <Check size={13} /> : <Copy size={13} />}{gistId.slice(0, 8)}…
+                <button type="button" className="pf-gist f-mono no-touch-grow" onClick={copierId} title="Copier l'identifiant">
+                  {copie ? 'Copié' : gistId.slice(0, 8)}
                 </button>
               </Ligne>
-              <Ligne label="Dernière synchronisation">
-                <span className="flex items-center gap-2 f-num" style={{ color: syncStatus === 'error' ? 'var(--neg)' : 'var(--ink-3)' }}>
-                  <span className="f-dot" style={{ background: synchroColor }} />{synchroLabel}
-                </span>
-              </Ligne>
               {syncError && <p className="text-xs t-neg f-ln">{syncError}</p>}
-              <div className="f-ln" style={{ marginLeft: -8 }}>
+              <div className="f-ln pf-actions">
                 <Button variant="ghost" onClick={onForceSync} disabled={syncStatus === 'loading' || syncStatus === 'saving'} className="no-touch-grow t-ink">
-                  <RefreshCw size={14} className={syncStatus === 'loading' ? 'animate-spin' : ''} /> Recharger
+                  <RefreshCw size={15} className={syncStatus === 'loading' ? 'animate-spin' : ''} /> Recharger
                 </Button>
-                <Button variant="ghost" onClick={() => { if (window.confirm('Déconnecter la synchronisation ?')) onDisconnect(); }} className="no-touch-grow" style={{ color: 'var(--neg)' }}>
+                <Button variant="ghost" onClick={() => { if (window.confirm('Déconnecter la synchronisation ?')) onDisconnect(); }} className="no-touch-grow pf-deco">
                   Déconnecter
                 </Button>
               </div>
@@ -5162,7 +5204,7 @@ function AppInner() {
   const actions = {
     edt: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
     notes: [{ label: 'Ajouter une note', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-    ressources: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelle ressource', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
+    ressources: [{ label: 'Ajouter une ressource', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
     obsidian: [],
     mails: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
   }[view];
@@ -5700,13 +5742,15 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 @media (max-width: 520px) { .n-evals { padding-left: 30px; padding-right: 12px; } }
 
 /* Maquette */
-.mq-ue { display: grid; grid-template-columns: 96px minmax(0, 1fr) 72px 72px 28px; gap: 10px; align-items: end; }
+.mq-ue { display: grid; grid-template-columns: 96px minmax(0, 1fr) 72px 28px; gap: 10px; align-items: end; }
+.n-sem { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; margin: -3px -8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: inherit; }
+.n-sem:hover { background: var(--hover-2); color: var(--ink-3); }
 .mq-del { margin-bottom: 3px; }
 .mq-res { display: grid; grid-template-columns: minmax(0, 1fr) 72px 28px; gap: 8px; align-items: center; padding: 7px 0; }
 .mq-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; margin-left: -8px; }
 .mq-r { display: grid; grid-template-columns: 34px 92px minmax(0, 1fr) minmax(0, 170px) 28px; gap: 8px; align-items: center; padding: 7px 0; }
 @media (max-width: 560px) {
-  .mq-ue { grid-template-columns: repeat(3, minmax(0, 1fr)) 28px; }
+  .mq-ue { grid-template-columns: repeat(2, minmax(0, 1fr)) 28px; }
   .mq-ue > :nth-child(2) { grid-column: 1 / -1; order: -1; }
   .mq-r { grid-template-columns: 34px 84px minmax(0, 1fr) 28px; }
   .mq-alias { grid-column: 2 / 4; }
@@ -5947,6 +5991,7 @@ html[data-touch="1"] .f-modal-f .f-btn { flex: 1 1 auto; }
 .res-choix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .res-choix-b { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 92px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font-size: 13.5px; font-weight: 550; }
 .res-choix-b:hover { background: var(--hover-2); }
+.res-choix-b.on { border-color: var(--line-strong); background: var(--surface-2); }
 @media (min-width: 1024px) { .only-mob { display: none !important; } }
 @media (max-width: 1023px) { .res-row .f-badge { font-size: 11px; } }
 @media (max-width: 520px) { .res-seg svg { display: none; } .res-seg > button { padding: 0 6px; } }
@@ -5966,5 +6011,9 @@ html[data-touch="1"] .f-modal-f .f-btn { flex: 1 1 auto; }
 .ml-ancien { margin-top: 10px; padding: 2px 0 2px 12px; border-left: 2px solid var(--line); }
 .ml-ancien-t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 4px; font-size: 12.5px; }
 .ml-ancien .ml-texte { font-size: 13px; color: var(--ink-3); }
-.pf-form { line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pf-bio { font-size: 13px; }
+.pf-etat-l { font-size: 13px; color: var(--ink-3); }
+.pf-gist { padding: 0; border: 0; background: transparent; color: var(--ink-2); font-size: 13.5px; text-decoration: underline; text-underline-offset: 3px; }
+.pf-actions { gap: 18px; margin-left: -8px; }
+.pf-deco { color: var(--neg-soft, var(--neg)); }
 `;
