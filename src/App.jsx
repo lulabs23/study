@@ -293,6 +293,16 @@ const migrer = (d) => {
   if (!out.ressourcesS2) { out.ressources = ajouterRessourcesS2(out.ressources); out.ressourcesS2 = true; }
   if (!out.semestres.length) out.semestres = base.semestres;
   if (!out.semestres.some(s => s.id === out.semestreActif)) out.semestreActif = out.semestres[out.semestres.length - 1].id;
+  // Dates saisies dans le champ Année (« 1/9/26-17/1/27 ») : reprises en début et fin de semestre
+  out.semestres = out.semestres.map(s => {
+    const m = !s.debut && !s.fin && String(s.annee || '').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})\s*[-–]\s*(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+    if (!m) return s;
+    const an = (y) => (y.length === 2 ? `20${y}` : y);
+    const iso = (j, mo, y) => `${an(y)}-${mo.padStart(2, '0')}-${j.padStart(2, '0')}`;
+    const debut = iso(m[1], m[2], m[3]), fin = iso(m[4], m[5], m[6]);
+    if (isNaN(new Date(debut)) || isNaN(new Date(fin)) || fin < debut) return s;
+    return { ...s, debut, fin, annee: an(m[3]) === an(m[6]) ? an(m[3]) : `${an(m[3])}-${an(m[6])}` };
+  });
   // Malus : porté par le semestre et appliqué à toutes ses UE
   out.semestres = out.semestres.map(s => {
     if (s.malus !== undefined) return s;
