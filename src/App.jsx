@@ -61,6 +61,10 @@ const LinkIcon = mk(<><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l
 const Clock = mk(<><circle cx="12" cy="12" r="10" /><path d="M12 6v6l4 2" /></>);
 const Printer = mk(<><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" /><path d="M6 9V3a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v6" /><rect x="6" y="14" width="12" height="8" rx="1" /></>);
 const Sparkles = mk(<><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" /><path d="M20 3v4" /><path d="M22 5h-4" /><path d="M4 17v2" /><path d="M5 18H3" /></>);
+const Archive = mk(<><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></>);
+const ArchiveRestore = mk(<><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h2" /><path d="M20 8v11a2 2 0 0 1-2 2h-2" /><path d="m9 15 3-3 3 3" /><path d="M12 12v9" /></>);
+const Ellipsis = mk(<><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></>);
+const CircleUser = mk(<><circle cx="12" cy="12" r="10" /><circle cx="12" cy="10" r="3.5" /><path d="M6.17 18.5a7 7 0 0 1 11.66 0" /></>);
 const Gem = mk(<><path d="M6 3h12l4 6-10 13L2 9Z" /><path d="M11 3 8 9l4 13 4-13-3-6" /><path d="M2 9h20" /></>);
 
 // Logo : livre ouvert (même construction que le « compte en T » de Finances)
@@ -1346,7 +1350,7 @@ const EdtView = ({ cours: tousCours, majLe, onRefresh, refreshing, onImportIcs, 
           <Vide action={(
             <div className="flex flex-wrap justify-center gap-2">
               <Button variant="secondary" onClick={onImportIcs}><Upload size={15} /> Importer un .ics</Button>
-              <Button variant="secondary" onClick={onOpenSettings}><SlidersHorizontal size={15} /> Paramètres</Button>
+              <Button variant="secondary" onClick={onOpenSettings}><CircleUser size={15} /> Profil</Button>
             </div>
           )}>Aucun cours</Vide>
         </Card>
@@ -2029,7 +2033,7 @@ const ImpressionFiches = ({ fiches, ressources, onFini }) => {
   );
 };
 
-const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClose, onGenererQcm, onImprimer }) => {
+const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClose, onGenererQcm, onImprimer, onArchiver }) => {
   const [masquer, setMasquer] = useState(false);
   if (!fiche) return null;
   const info = infoMatiere(ressources, fiche.matiere);
@@ -2042,6 +2046,7 @@ const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClos
           </IconButton>
           <IconButton label={fiche.epinglee ? 'Désépingler' : 'Épingler'} onClick={onTogglePin} className={fiche.epinglee ? 'f-ibtn-on' : ''}><Pin size={15} /></IconButton>
           {onImprimer && fiche.contenu.trim() && <IconButton label="Imprimer" onClick={onImprimer}><Printer size={15} /></IconButton>}
+          {onArchiver && <IconButton label={fiche.archive ? 'Désarchiver' : 'Archiver'} onClick={onArchiver}>{fiche.archive ? <ArchiveRestore size={15} /> : <Archive size={15} />}</IconButton>}
         </>
       )}
       footer={(
@@ -2137,105 +2142,6 @@ const ImportFiches = ({ open, matieres, ressources, onImport, onClose }) => {
         )}
       </div>
     </Modal>
-  );
-};
-
-const FichesView = ({ data, commit, focus, signal, embedded = false, onGenererQcm }) => {
-  const matieres = useMatieres(data);
-  const [impression, setImpression] = useState(null);
-  const [q, setQ] = useState('');
-  const [filtre, setFiltre] = useState(() => (focus && focus.view === 'fiches' && focus.matiere) || 'all');
-  const [lue, setLue] = useState(null);
-  const [edit, setEdit] = useState(null);
-  const [imp, setImp] = useState(false);
-  const [suppr, setSuppr] = useState(null);
-
-  const vu = useRef(signal.n);
-  useEffect(() => {
-    if (signal.n === vu.current) return;
-    vu.current = signal.n;
-    if (signal.type === 'add') setEdit({ matiere: filtre !== 'all' ? filtre : '' });
-    if (signal.type === 'import') setImp(true);
-  }, [signal, filtre]);
-
-  const filtrees = data.fiches
-    .filter(f => filtre === 'all' || infoMatiere(data.ressources, f.matiere).cle === infoMatiere(data.ressources, filtre).cle)
-    .filter(f => { if (!q.trim()) return true; const n = norm(q); return norm(f.titre).includes(n) || norm(f.contenu).includes(n); })
-    .sort((a, b) => (b.epinglee ? 1 : 0) - (a.epinglee ? 1 : 0) || String(b.modifieLe || '').localeCompare(String(a.modifieLe || '')));
-  const groupes = grouperParMatiere(filtrees, data.ressources);
-  const ficheLue = lue ? data.fiches.find(f => f.id === lue) : null;
-
-  const imprimer = (liste) => {
-    if (!liste.length) return;
-    if (estIOS()) partagerFichesPdf(liste, data.ressources); else setImpression(liste);
-  };
-
-  const enregistrer = (fiche) => {
-    commit(d => ({ ...d, fiches: d.fiches.some(f => f.id === fiche.id) ? d.fiches.map(f => (f.id === fiche.id ? fiche : f)) : [...d.fiches, fiche] }));
-    setEdit(null);
-    setLue(fiche.id);
-  };
-
-  return (
-    <div className="flex flex-col gap-4">
-      {!embedded && (
-        <PageHeader title="Fiches" meta={pluriel(filtrees.length, 'fiche')}>
-          <Button variant="secondary" className="only-desk" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
-          <Button className="only-desk" onClick={() => setEdit({ matiere: filtre !== 'all' ? filtre : '' })}><Plus size={15} /> Fiche</Button>
-        </PageHeader>
-      )}
-
-      <Card className="overflow-hidden">
-        <div className="f-toolbar">
-          <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher dans les fiches" style={{ flex: '1 1 220px' }} />
-          <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
-          {filtrees.some(f => f.contenu.trim()) && (
-            <IconButton label={`Imprimer ${filtrees.length > 1 ? `les ${filtrees.length} fiches` : 'la fiche'}`} className="f-ibtn-bd"
-              onClick={() => imprimer(filtrees.filter(f => f.contenu.trim()))}><Printer size={15} /></IconButton>
-          )}
-        </div>
-        {filtrees.length === 0 ? (
-          <Vide action={!data.fiches.length && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="secondary" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
-              <Button onClick={() => setEdit({})}><Plus size={15} /> Fiche</Button>
-            </div>
-          )}>Aucune fiche</Vide>
-        ) : groupes.map(g => (
-          <div key={g.info.cle}>
-            <div className="f-group-h">
-              <Matiere info={g.info} />
-              <span className="t-muted f-num text-xs">{g.items.length}</span>
-            </div>
-            {g.items.map((f, i) => (
-              <button key={f.id} type="button" className={`l-row f-row ${i > 0 ? 'f-line' : ''}`} onClick={() => setLue(f.id)}>
-                <span className="l-lib">
-                  <span className="flex items-center gap-2 min-w-0">
-                    {f.epinglee && <Pin size={13} className="t-muted shrink-0" />}
-                    <span className="truncate t-ink font-medium">{f.titre}</span>
-                  </span>
-                  <span className="t-muted text-xs truncate">{apercuFiche(f.contenu)}</span>
-                </span>
-                <span className="t-muted f-num text-xs shrink-0">{f.modifieLe ? dateCourte(new Date(f.modifieLe)) : ''}</span>
-                <ChevronRight size={15} className="t-faint shrink-0" />
-              </button>
-            ))}
-          </div>
-        ))}
-      </Card>
-
-      {impression && <ImpressionFiches fiches={impression} ressources={data.ressources} onFini={() => setImpression(null)} />}
-      <FicheLecteur fiche={ficheLue} ressources={data.ressources} onClose={() => setLue(null)} onImprimer={() => ficheLue && imprimer([ficheLue])} onGenererQcm={onGenererQcm ? (d) => { onGenererQcm(d); setLue(null); } : null}
-        onEdit={() => { setEdit(ficheLue); setLue(null); }}
-        onDelete={() => setSuppr(ficheLue)}
-        onTogglePin={() => commit(d => ({ ...d, fiches: d.fiches.map(f => (f.id === ficheLue.id ? { ...f, epinglee: !f.epinglee } : f)) }))} />
-      <FicheEditor open={!!edit} initial={edit} matieres={matieres} onSave={enregistrer} onClose={() => setEdit(null)} />
-      <ImportFiches open={imp} matieres={matieres} ressources={data.ressources} onClose={() => setImp(false)}
-        onImport={(liste) => { commit(d => ({ ...d, fiches: [...d.fiches, ...liste] })); setImp(false); }} />
-      <Confirm open={!!suppr} title="Supprimer la fiche" onClose={() => setSuppr(null)}
-        message={suppr ? `Supprimer « ${suppr.titre} » ?` : ''}
-        onConfirm={() => { const id = suppr.id; commit(d => ({ ...d, fiches: d.fiches.filter(f => f.id !== id) })); setSuppr(null); setLue(null); }} />
-    </div>
   );
 };
 
@@ -2947,121 +2853,326 @@ const ObsidianView = ({ obs, token, ressources, matieres, onConfigurer, onEnFich
   );
 };
 
-// ---------- Podcasts ----------
-const PodcastsView = ({ data, commit, signal, focus, obs, token }) => {
-  const matieres = useMatieres(data);
-  const [q, setQ] = useState('');
-  const [filtre, setFiltre] = useState(() => (focus && focus.view === 'podcasts' && focus.matiere) || 'all');
-  const [lu, setLu] = useState(null);
-  const [edit, setEdit] = useState(null);
-  const [suppr, setSuppr] = useState(null);
+// ---------- Espace Ressources : une seule liste, filtrable par type ----------
+const TYPES_RESSOURCES = [
+  { id: 'fiches', label: 'Fiches', un: 'Fiche', icon: FileText, cle: 'fiches', suppr: 'la fiche' },
+  { id: 'qcm', label: 'QCM', un: 'QCM', icon: ListChecks, cle: 'qcms', suppr: 'le QCM' },
+  { id: 'cartes', label: 'Flashcards', un: 'Flashcards', icon: Layers, cle: 'flashcards', suppr: 'les flashcards' },
+  { id: 'podcasts', label: 'Podcasts', un: 'Podcast', icon: Headphones, cle: 'podcasts', suppr: 'le podcast' },
+];
+const typeRes = (id) => TYPES_RESSOURCES.find(t => t.id === id);
 
+const RessourcesView = ({ data, commit, focus, signal, token }) => {
+  const obs = useObsidian(token, data.obsidian);
+  const matieres = useMatieres(data);
+  const R = data.ressources;
+  const [type, setTypeRaw] = useState(() => {
+    if (focus && typeRes(focus.view)) return focus.view;
+    const t = LS.get('etudes_res_type', 'tout');
+    return typeRes(t) ? t : 'tout';
+  });
+  const setType = (t) => { setTypeRaw(t); LS.set('etudes_res_type', t); };
+  const [filtre, setFiltre] = useState(() => (focus && focus.matiere) || 'all');
+  const [q, setQ] = useState('');
+  const [archives, setArchives] = useState(false);
+  const [lue, setLue] = useState(null);
+  const [joue, setJoue] = useState(null);
+  const [ecoute, setEcoute] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const [imp, setImp] = useState(null);
+  const [choix, setChoix] = useState(null);
+  const [suppr, setSuppr] = useState(null);
+  const [menu, setMenu] = useState(null);
+  const [impression, setImpression] = useState(null);
+
+  const nouveau = (t) => setEdit({ type: t, init: { matiere: filtre !== 'all' ? filtre : '' } });
+  const ajouter = () => (type !== 'tout' ? nouveau(type) : setChoix('add'));
+  const importer = () => (type !== 'tout' && type !== 'podcasts' ? setImp(type) : setChoix('import'));
   const vu = useRef(signal.n);
   useEffect(() => {
     if (signal.n === vu.current) return;
     vu.current = signal.n;
-    if (signal.type === 'add') setEdit({ matiere: filtre !== 'all' ? filtre : '' });
-  }, [signal, filtre]);
+    if (signal.type === 'add') ajouter();
+    if (signal.type === 'import') importer();
+  }, [signal, type, filtre]);
 
+  // Toutes les ressources
+  const archCoffre = new Set(data.archivesCoffre || []);
   const duCoffre = obs.fichiers.filter(x => estAudio(x.path))
-    .map(x => ({ id: `obs:${x.sha}`, titre: nomSansExt(x.path), matiere: dossierDe(x.rel).split('/').pop() || 'Obsidian', path: x.path, sha: x.sha, obsidian: true }));
-  const tous = [...(data.podcasts || []), ...duCoffre];
+    .map(x => ({ id: `obs:${x.sha}`, titre: nomSansExt(x.path), matiere: dossierDe(x.rel).split('/').pop() || 'Obsidian', path: x.path, sha: x.sha, obsidian: true, archive: archCoffre.has(x.path) }));
+  const podcasts = [...(data.podcasts || []), ...duCoffre];
+  const tous = [
+    ...data.fiches.map(o => ({ t: 'fiches', o, date: o.modifieLe })),
+    ...data.qcms.map(o => ({ t: 'qcm', o, date: o.modifieLe || o.creeLe })),
+    ...(data.flashcards || []).map(o => ({ t: 'cartes', o, date: o.modifieLe || o.creeLe })),
+    ...podcasts.map(o => ({ t: 'podcasts', o, date: o.ajouteLe })),
+  ];
   const n = norm(q);
-  const filtres = tous
-    .filter(p => filtre === 'all' || infoMatiere(data.ressources, p.matiere).cle === infoMatiere(data.ressources, filtre).cle)
-    .filter(p => !n || norm(p.titre).includes(n))
-    .sort((a, b) => (a.ecoute ? 1 : 0) - (b.ecoute ? 1 : 0) || String(b.ajouteLe || '').localeCompare(String(a.ajouteLe || '')) || a.titre.localeCompare(b.titre, 'fr', { numeric: true }));
-  const groupes = grouperParMatiere(filtres, data.ressources);
-  const courant = lu ? tous.find(p => p.id === lu) : null;
-
-  const enregistrer = (p) => {
-    commit(d => ({ ...d, podcasts: (d.podcasts || []).some(x => x.id === p.id) ? d.podcasts.map(x => (x.id === p.id ? p : x)) : [...(d.podcasts || []), p] }));
-    setEdit(null);
+  const correspond = (it) => {
+    if (!n) return true;
+    const o = it.o;
+    if (norm(o.titre).includes(n)) return true;
+    if (it.t === 'fiches') return norm(o.contenu).includes(n);
+    if (it.t === 'qcm') return o.questions.some(y => norm(y.theme).includes(n) || norm(y.enonce).includes(n));
+    if (it.t === 'cartes') return o.cartes.some(c => norm(`${c.recto} ${c.verso}`).includes(n));
+    return false;
   };
+  const cleFiltre = filtre === 'all' ? null : infoMatiere(R, filtre).cle;
+  const base = tous.filter(it => !!it.o.archive === archives)
+    .filter(it => !cleFiltre || infoMatiere(R, it.o.matiere).cle === cleFiltre)
+    .filter(correspond);
+  const comptes = Object.fromEntries(TYPES_RESSOURCES.map(t => [t.id, base.filter(it => it.t === t.id).length]));
+  const visibles = base.filter(it => type === 'tout' || it.t === type)
+    .sort((a, b) => (b.o.epinglee ? 1 : 0) - (a.o.epinglee ? 1 : 0)
+      || String(b.date || '').localeCompare(String(a.date || ''))
+      || String(a.o.titre).localeCompare(String(b.o.titre), 'fr', { numeric: true }));
+  const nbArchives = tous.filter(it => it.o.archive).length;
+  const groupes = grouperParMatiere(visibles.map(it => ({ ...it, matiere: it.o.matiere })), R);
+
+  const qcmsVisibles = visibles.filter(it => it.t === 'qcm').map(it => it.o);
+  const paquetsVisibles = visibles.filter(it => it.t === 'cartes').map(it => it.o);
+  const fichesImprimables = visibles.filter(it => it.t === 'fiches' && it.o.contenu.trim()).map(it => it.o);
+  const totalDues = paquetsVisibles.reduce((s, p) => s + nbAReviser(p), 0);
+  const nomFiltre = filtre === 'all' ? null : infoMatiere(R, filtre).nom;
+
+  const ficheLue = lue ? data.fiches.find(f => f.id === lue) : null;
+  const qcmJoue = joue && joue.type === 'qcm' ? (joue.id === 'mix'
+    ? {
+      id: 'mix',
+      titre: `Révision · ${nomFiltre || 'tous les QCM'}`,
+      matiere: filtre === 'all' ? '' : filtre,
+      questions: qcmsVisibles.flatMap(x => x.questions.map(y => ({ ...y, _src: x.id }))),
+      stats: Object.assign({}, ...qcmsVisibles.map(x => x.stats || {})),
+      tentatives: [],
+    }
+    : data.qcms.find(x => x.id === joue.id)) : null;
+  const paquetJoue = joue && joue.type === 'cartes' ? (joue.id === 'mix'
+    ? { id: 'mix', titre: `Révision · ${nomFiltre || 'toutes les cartes'}`, matiere: filtre === 'all' ? '' : filtre, cartes: paquetsVisibles.flatMap(p => p.cartes) }
+    : (data.flashcards || []).find(x => x.id === joue.id)) : null;
+  const podcastOuvert = ecoute ? podcasts.find(p => p.id === ecoute) : null;
+
+  const ouvrir = (it) => {
+    if (it.t === 'fiches') setLue(it.o.id);
+    else if (it.t === 'podcasts') setEcoute(it.o.id);
+    else setJoue({ type: it.t, id: it.o.id });
+  };
+  const imprimer = (liste) => {
+    if (!liste.length) return;
+    if (estIOS()) partagerFichesPdf(liste, R); else setImpression(liste);
+  };
+  const enregistrer = (t, obj) => {
+    const cle = typeRes(t).cle;
+    commit(d => ({ ...d, [cle]: (d[cle] || []).some(x => x.id === obj.id) ? d[cle].map(x => (x.id === obj.id ? obj : x)) : [...(d[cle] || []), obj] }));
+    setEdit(null);
+    if (t === 'fiches') setLue(obj.id);
+  };
+  const archiver = (it, v) => {
+    if (it.o.obsidian) {
+      commit(d => ({ ...d, archivesCoffre: v ? [...new Set([...(d.archivesCoffre || []), it.o.path])] : (d.archivesCoffre || []).filter(x => x !== it.o.path) }));
+      return;
+    }
+    const cle = typeRes(it.t).cle;
+    commit(d => ({ ...d, [cle]: (d[cle] || []).map(x => (x.id === it.o.id ? { ...x, archive: v || undefined } : x)) }));
+  };
+  const supprimer = (it) => {
+    const cle = typeRes(it.t).cle;
+    const id = it.o.id;
+    commit(d => ({ ...d, [cle]: (d[cle] || []).filter(x => x.id !== id) }));
+    if (it.t === 'podcasts') posLecture.set(id, 0);
+    setSuppr(null); setLue(null); setEdit(null);
+  };
+  const terminer = (tentative, details) => {
+    const mix = joue.id === 'mix';
+    commit(d => ({
+      ...d,
+      qcms: d.qcms.map(x => {
+        const siens = details.filter(r => (mix ? r.src === x.id : x.id === joue.id));
+        if (!siens.length) return x;
+        const stats = { ...(x.stats || {}) };
+        siens.forEach(r => { const st = stats[r.id] || { vu: 0, ok: 0 }; stats[r.id] = { vu: st.vu + 1, ok: st.ok + (r.juste ? 1 : 0), dernier: r.juste }; });
+        return { ...x, stats, tentatives: mix ? (x.tentatives || []) : [...(x.tentatives || []), tentative].slice(-30) };
+      }),
+    }));
+  };
+  const noter = (carteId, note) => commit(d => ({
+    ...d,
+    flashcards: (d.flashcards || []).map(p => {
+      if (!p.cartes.some(c => c.id === carteId)) return p;
+      return {
+        ...p,
+        cartes: p.cartes.map(c => {
+          if (c.id !== carteId) return c;
+          const boite = note === 'su' ? Math.min(BOITE_MAX, (c.boite || 1) + 1) : note === 'difficile' ? Math.max(1, c.boite || 1) : 1;
+          const prochaine = new Date();
+          prochaine.setDate(prochaine.getDate() + (note === 'rate' ? 0 : DELAIS_BOITES[boite]));
+          prochaine.setHours(4, 0, 0, 0);
+          return { ...c, boite, vu: (c.vu || 0) + 1, ok: (c.ok || 0) + (note === 'su' ? 1 : 0), prochaine: prochaine.toISOString() };
+        }),
+      };
+    }),
+  }));
   const marquer = (id, v) => commit(d => ({ ...d, podcasts: (d.podcasts || []).map(x => (x.id === id ? { ...x, ecoute: v } : x)) }));
 
+  const actionsDe = (it) => {
+    const o = it.o;
+    return [
+      it.t === 'qcm' && { label: 'Exporter', icon: <Download size={14} />, fn: () => telecharger(`${nomFichier(o.titre)}.json`, exporterQcm(o)) },
+      it.t === 'cartes' && { label: 'Exporter', icon: <Download size={14} />, fn: () => telecharger(`${nomFichier(o.titre)}.json`, exporterPaquet(o)) },
+      { label: o.archive ? 'Désarchiver' : 'Archiver', icon: o.archive ? <ArchiveRestore size={14} /> : <Archive size={14} />, fn: () => archiver(it, !o.archive) },
+      !o.obsidian && { label: 'Modifier', icon: <Pencil size={14} />, fn: () => setEdit({ type: it.t, init: o }) },
+      !o.obsidian && { label: 'Supprimer', icon: <Trash2 size={14} />, danger: true, fn: () => setSuppr(it) },
+    ].filter(Boolean);
+  };
+
+  const ligne = (it, i) => {
+    const o = it.o;
+    const Ic = typeRes(it.t).icon;
+    let sous = '', badge = <span />, part = null;
+    if (it.t === 'fiches') {
+      sous = apercuFiche(o.contenu);
+      badge = <span className="t-muted f-num text-xs shrink-0">{o.modifieLe ? dateCourte(new Date(o.modifieLe)) : ''}</span>;
+    } else if (it.t === 'qcm') {
+      const best = meilleurScore(o), rv = aRevoir(o).length, mt = maitrise(o.stats, o.questions);
+      const derniere = (o.tentatives || []).slice(-1)[0];
+      sous = `${pluriel(o.questions.length, 'question')}${mt ? ` · ${mt} maîtrisée${mt > 1 ? 's' : ''}` : ''}${rv ? ` · ${rv} à revoir` : ''}${derniere ? ` · ${dateCourte(new Date(derniere.date))}` : ''}`;
+      part = o.questions.length ? mt / o.questions.length : 0;
+      if (best !== null) badge = <span className={`f-badge f-num ${toneScore(best)}`}>{pct(best)}</span>;
+    } else if (it.t === 'cartes') {
+      const dues = nbAReviser(o), sues = nbSues(o);
+      sous = `${pluriel(o.cartes.length, 'carte')}${sues ? ` · ${sues} sue${sues > 1 ? 's' : ''}` : ''}`;
+      part = o.cartes.length ? sues / o.cartes.length : 0;
+      badge = dues ? <span className="f-badge f-num f-b-wait">{dues} à réviser</span> : <span className="f-badge f-b-ok">À jour</span>;
+    } else {
+      const pos = posLecture.get(o.id);
+      sous = `${o.obsidian ? 'Obsidian' : (o.url || '').replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}${pos ? ` · reprise à ${Math.floor(pos / 60)} min ${String(Math.floor(pos % 60)).padStart(2, '0')}` : ''}`;
+      if (o.ecoute) badge = <span className="f-badge f-b-ok">Écouté</span>;
+    }
+    const actions = actionsDe(it);
+    return (
+      <div key={`${it.t}:${o.id}`} className={`q-row f-row res-row ${i > 0 ? 'f-line' : ''} ${o.ecoute ? 'pd-ecoute' : ''}`}>
+        <button type="button" className="res-ic no-touch-grow" onClick={() => ouvrir(it)} aria-label={`Ouvrir ${o.titre}`} title={typeRes(it.t).un}><Ic size={15} /></button>
+        <button type="button" className="l-lib text-left" onClick={() => ouvrir(it)}>
+          <span className="flex items-center gap-2 min-w-0">
+            {o.epinglee && <Pin size={13} className="t-muted shrink-0" />}
+            <span className="truncate t-ink font-medium">{o.titre}</span>
+          </span>
+          {sous && <span className="t-muted text-xs f-num truncate">{sous}</span>}
+          {part !== null && <span className="q-mini"><span style={{ width: `${Math.round(part * 100)}%` }} /></span>}
+        </button>
+        {badge}
+        <span className="flex justify-end shrink-0" style={{ gap: 2 }}>
+          <span className="only-desk flex" style={{ gap: 2 }}>
+            {actions.map(a => <IconButton key={a.label} label={a.label} danger={a.danger} onClick={a.fn}>{a.icon}</IconButton>)}
+          </span>
+          <IconButton label="Actions" className="only-mob" onClick={() => setMenu({ titre: o.titre, actions })}><Ellipsis size={17} /></IconButton>
+        </span>
+      </div>
+    );
+  };
+
+  const editInit = (t) => (edit && edit.type === t ? edit.init : null);
   return (
-    <>
+    <div className="flex flex-col gap-4">
+      <PageHeader title="Ressources" meta={archives ? `Archives · ${visibles.length}` : pluriel(visibles.length, 'ressource')}>
+        <Button variant="secondary" className="only-desk" onClick={importer}><Upload size={15} /> Importer</Button>
+        <Button className="only-desk" onClick={ajouter}><Plus size={15} /> {type !== 'tout' ? typeRes(type).un : 'Ressource'}</Button>
+      </PageHeader>
+      <Seg fill className="res-seg" label="Type de ressource" value={type} onChange={setType}
+        options={[{ id: 'tout', label: 'Tout', count: base.length || undefined },
+          ...TYPES_RESSOURCES.map(t => { const Ic = t.icon; return { id: t.id, label: t.label, icon: <Ic size={15} />, count: comptes[t.id] || undefined }; })]} />
       <Card className="overflow-hidden">
         <div className="f-toolbar">
-          <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher un podcast" style={{ flex: '1 1 220px' }} />
+          <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher une ressource" style={{ flex: '1 1 220px' }} />
           <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
+          {type === 'qcm' && !archives && qcmsVisibles.length > 1 && <Button variant="secondary" onClick={() => setJoue({ type: 'qcm', id: 'mix' })}><Shuffle size={14} /> Révision mixte</Button>}
+          {type === 'cartes' && !archives && paquetsVisibles.length > 1 && totalDues > 0 && <Button variant="secondary" onClick={() => setJoue({ type: 'cartes', id: 'mix' })}><Shuffle size={14} /> Tout réviser · {totalDues}</Button>}
+          {(fichesImprimables.length > 0 || nbArchives > 0 || archives) && (
+            <span className="flex items-center" style={{ gap: 6 }}>
+              {fichesImprimables.length > 0 && (
+                <IconButton label={`Imprimer ${fichesImprimables.length > 1 ? `les ${fichesImprimables.length} fiches` : 'la fiche'}`} className="f-ibtn-bd"
+                  onClick={() => imprimer(fichesImprimables)}><Printer size={15} /></IconButton>
+              )}
+              {(nbArchives > 0 || archives) && (
+                <IconButton label={archives ? 'Quitter les archives' : `Archives · ${nbArchives}`} className={`f-ibtn-bd ${archives ? 'f-ibtn-on' : ''}`}
+                  onClick={() => setArchives(v => !v)}><Archive size={15} /></IconButton>
+              )}
+            </span>
+          )}
         </div>
-        {filtres.length === 0 ? (
-          <Vide action={!tous.length && <Button onClick={() => setEdit({})}><Plus size={15} /> Podcast</Button>}>Aucun podcast</Vide>
+        {visibles.length === 0 ? (
+          <Vide action={!archives && !tous.length && (
+            <div className="flex flex-wrap justify-center gap-2">
+              <Button variant="secondary" onClick={importer}><Upload size={15} /> Importer</Button>
+              <Button onClick={ajouter}><Plus size={15} /> Ressource</Button>
+            </div>
+          )}>{archives ? 'Aucune archive' : 'Aucune ressource'}</Vide>
         ) : groupes.map(g => (
           <div key={g.info.cle}>
             <div className="f-group-h">
               <Matiere info={g.info} />
               <span className="t-muted f-num text-xs">{g.items.length}</span>
             </div>
-            {g.items.map((p, i) => {
-              const pos = posLecture.get(p.id);
-              return (
-                <div key={p.id} className={`q-row f-row ${i > 0 ? 'f-line' : ''} ${p.ecoute ? 'pd-ecoute' : ''}`}>
-                  <button type="button" className="q-play no-touch-grow" onClick={() => setLu(p.id)} aria-label={`Écouter ${p.titre}`}><Play size={14} /></button>
-                  <button type="button" className="l-lib text-left" onClick={() => setLu(p.id)}>
-                    <span className="truncate t-ink font-medium">{p.titre}</span>
-                    <span className="t-muted text-xs f-num truncate">
-                      {p.obsidian ? 'Obsidian' : (p.url || '').replace(/^https?:\/\/(www\.)?/, '').split('/')[0]}
-                      {pos ? ` · reprise à ${Math.floor(pos / 60)} min ${String(Math.floor(pos % 60)).padStart(2, '0')}` : ''}
-                    </span>
-                  </button>
-                  {p.ecoute ? <span className="f-badge f-b-ok">Écouté</span> : <span />}
-                  {p.obsidian ? <span /> : <RowActions onEdit={() => setEdit(p)} onDelete={() => setSuppr(p)} />}
-                </div>
-              );
-            })}
+            {g.items.map((it, i) => ligne(it, i))}
           </div>
         ))}
       </Card>
-      {courant && (
-        <PodcastLecteur key={courant.id} podcast={courant} ressources={data.ressources} token={token} depot={obs.depot}
-          onClose={() => setLu(null)} onEcoute={(v) => marquer(courant.id, v)} onEdit={() => { setEdit(courant); setLu(null); }} />
+
+      {impression && <ImpressionFiches fiches={impression} ressources={R} onFini={() => setImpression(null)} />}
+      <FicheLecteur fiche={ficheLue} ressources={R} onClose={() => setLue(null)} onImprimer={() => ficheLue && imprimer([ficheLue])}
+        onArchiver={() => { archiver({ t: 'fiches', o: ficheLue }, !ficheLue.archive); setLue(null); }}
+        onEdit={() => { setEdit({ type: 'fiches', init: ficheLue }); setLue(null); }}
+        onDelete={() => setSuppr({ t: 'fiches', o: ficheLue })}
+        onTogglePin={() => commit(d => ({ ...d, fiches: d.fiches.map(f => (f.id === ficheLue.id ? { ...f, epinglee: !f.epinglee } : f)) }))} />
+      {qcmJoue && <QcmJoueur key={qcmJoue.id} qcm={qcmJoue} ressources={R} onFinish={terminer} onClose={() => setJoue(null)} />}
+      {paquetJoue && <CartesSession key={paquetJoue.id} paquet={paquetJoue} ressources={R} onNoter={noter} onClose={() => setJoue(null)} />}
+      {podcastOuvert && (
+        <PodcastLecteur key={podcastOuvert.id} podcast={podcastOuvert} ressources={R} token={token} depot={obs.depot}
+          onClose={() => setEcoute(null)} onEcoute={(v) => marquer(podcastOuvert.id, v)}
+          onEdit={() => { setEdit({ type: 'podcasts', init: podcastOuvert }); setEcoute(null); }} />
       )}
-      <PodcastEditeur open={!!edit} initial={edit} matieres={matieres} ressources={data.ressources} depot={obs.depot} token={token}
-        onSave={enregistrer} onDelete={(p) => setSuppr(p)} onClose={() => setEdit(null)}
+
+      <FicheEditor open={!!editInit('fiches')} initial={editInit('fiches')} matieres={matieres} onSave={(x) => enregistrer('fiches', x)} onClose={() => setEdit(null)} />
+      <QcmEditeur open={!!editInit('qcm')} initial={editInit('qcm')} matieres={matieres} onSave={(x) => enregistrer('qcm', x)} onClose={() => setEdit(null)} />
+      <PaquetEditeur open={!!editInit('cartes')} initial={editInit('cartes')} matieres={matieres} onSave={(x) => enregistrer('cartes', x)} onClose={() => setEdit(null)} />
+      <PodcastEditeur open={!!editInit('podcasts')} initial={editInit('podcasts')} matieres={matieres} ressources={R} depot={obs.depot} token={token}
+        onSave={(x) => enregistrer('podcasts', x)} onDelete={(p) => setSuppr({ t: 'podcasts', o: p })} onClose={() => setEdit(null)}
         onEnvoye={() => { setEdit(null); obs.actualiser(); }} />
-      <Confirm open={!!suppr} title="Supprimer le podcast" onClose={() => setSuppr(null)}
-        message={suppr ? `Supprimer « ${suppr.titre} » ?` : ''}
-        onConfirm={() => { const id = suppr.id; commit(d => ({ ...d, podcasts: (d.podcasts || []).filter(x => x.id !== id) })); posLecture.set(id, 0); setSuppr(null); setEdit(null); }} />
-    </>
-  );
-};
 
-// ---------- Espace Ressources ----------
-const ONGLETS_RESSOURCES = [
-  { id: 'fiches', label: 'Fiches', icon: FileText },
-  { id: 'qcm', label: 'QCM', icon: ListChecks },
-  { id: 'cartes', label: 'Flashcards', icon: Layers },
-  { id: 'podcasts', label: 'Podcasts', icon: Headphones },
-];
+      <ImportFiches open={imp === 'fiches'} matieres={matieres} ressources={R} onClose={() => setImp(null)}
+        onImport={(liste) => { commit(d => ({ ...d, fiches: [...d.fiches, ...liste] })); setImp(null); }} />
+      <ImportQcm open={imp === 'qcm'} matieres={matieres} ressources={R} onClose={() => setImp(null)}
+        onImport={(liste) => { commit(d => ({ ...d, qcms: [...d.qcms, ...liste] })); setImp(null); }} />
+      <ImportCartes open={imp === 'cartes'} matieres={matieres} ressources={R} onClose={() => setImp(null)}
+        onImport={(liste) => { commit(d => ({ ...d, flashcards: [...(d.flashcards || []), ...liste] })); setImp(null); }} />
 
-const RessourcesView = ({ data, commit, focus, signal, onglet, onOnglet, envoyer, token, onGenererQcm }) => {
-  const obs = useObsidian(token, data.obsidian);
-  const nbPod = (data.podcasts || []).length + obs.fichiers.filter(x => estAudio(x.path)).length;
-  const demandes = data.demandesQcm || [];
-  const comptes = {
-    fiches: data.fiches.length,
-    qcm: data.qcms.length + demandes.filter(d => (d.type || 'qcm') === 'qcm').length,
-    cartes: (data.flashcards || []).length + demandes.filter(d => d.type === 'cartes').length,
-    podcasts: nbPod,
-  };
-  const boutons = {
-    fiches: <><Button variant="secondary" className="only-desk" onClick={() => envoyer('import')}><Upload size={15} /> Importer</Button><Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> Fiche</Button></>,
-    qcm: <><Button variant="secondary" className="only-desk" onClick={() => envoyer('import')}><Upload size={15} /> Importer</Button><Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> QCM</Button></>,
-    cartes: <><Button variant="secondary" className="only-desk" onClick={() => envoyer('import')}><Upload size={15} /> Importer</Button><Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> Flashcards</Button></>,
-    podcasts: <Button className="only-desk" onClick={() => envoyer('add')}><Plus size={15} /> Podcast</Button>,
-  }[onglet];
-  return (
-    <div className="flex flex-col gap-4">
-      <PageHeader title="Ressources">{boutons}</PageHeader>
-      <Seg fill className="res-seg" label="Ressources" value={onglet} onChange={onOnglet}
-        options={ONGLETS_RESSOURCES.map(o => { const Ic = o.icon; return { id: o.id, label: o.label, icon: <Ic size={15} />, count: comptes[o.id] || undefined }; })} />
-      {onglet === 'fiches' && <FichesView embedded key={focus?.n || 'fiches'} data={data} commit={commit} focus={focus} signal={signal} onGenererQcm={onGenererQcm} />}
-      {onglet === 'qcm' && <QcmView embedded key={focus?.n || 'qcm'} data={data} commit={commit} focus={focus} signal={signal} />}
-      {onglet === 'cartes' && <CartesView key={focus?.n || 'cartes'} data={data} commit={commit} focus={focus} signal={signal} />}
-      {onglet === 'podcasts' && <PodcastsView key={focus?.n || 'podcasts'} data={data} commit={commit} focus={focus} signal={signal} obs={obs} token={token} />}
+      {choix && (
+        <Modal open onClose={() => setChoix(null)} title={choix === 'import' ? 'Importer' : 'Nouvelle ressource'} size="sm">
+          <div className="res-choix">
+            {TYPES_RESSOURCES.filter(t => choix !== 'import' || t.id !== 'podcasts').map(t => {
+              const Ic = t.icon;
+              return (
+                <button key={t.id} type="button" className="res-choix-b" onClick={() => { const c = choix; setChoix(null); if (c === 'import') setImp(t.id); else nouveau(t.id); }}>
+                  <Ic size={22} strokeWidth={1.7} /><span>{t.un}</span>
+                </button>
+              );
+            })}
+          </div>
+        </Modal>
+      )}
+      {menu && (
+        <Modal open onClose={() => setMenu(null)} title={menu.titre} size="sm">
+          <div className="f-box">
+            {menu.actions.map(a => (
+              <button key={a.label} type="button" className="f-ln f-ln-btn" onClick={() => { setMenu(null); a.fn(); }} style={a.danger ? { color: 'var(--neg)' } : undefined}>
+                <span className="shrink-0 flex" style={{ color: a.danger ? 'var(--neg)' : 'var(--muted)' }}>{a.icon}</span>
+                <span className="flex-1 min-w-0 text-left">{a.label}</span>
+              </button>
+            ))}
+          </div>
+        </Modal>
+      )}
+      <Confirm open={!!suppr} title={suppr ? `Supprimer ${typeRes(suppr.t).suppr}` : ''} onClose={() => setSuppr(null)}
+        message={suppr ? `Supprimer « ${suppr.o.titre} » ?` : ''} onConfirm={() => supprimer(suppr)} />
     </div>
   );
 };
@@ -3601,134 +3712,6 @@ const ImportQcm = ({ open, matieres, ressources, onImport, onClose }) => {
   );
 };
 
-const QcmView = ({ data, commit, focus, signal, embedded = false }) => {
-  const matieres = useMatieres(data);
-  const [filtre, setFiltre] = useState(() => (focus && focus.view === 'qcm' && focus.matiere) || 'all');
-  const [q, setQ] = useState('');
-  const [joue, setJoue] = useState(null);
-  const [edit, setEdit] = useState(null);
-  const [imp, setImp] = useState(false);
-  const [suppr, setSuppr] = useState(null);
-
-  const vu = useRef(signal.n);
-  useEffect(() => {
-    if (signal.n === vu.current) return;
-    vu.current = signal.n;
-    if (signal.type === 'add') setEdit({ matiere: filtre !== 'all' ? filtre : '' });
-    if (signal.type === 'import') setImp(true);
-  }, [signal, filtre]);
-
-  const filtres = data.qcms
-    .filter(x => filtre === 'all' || infoMatiere(data.ressources, x.matiere).cle === infoMatiere(data.ressources, filtre).cle)
-    .filter(x => !q.trim() || norm(x.titre).includes(norm(q)) || x.questions.some(y => norm(y.theme).includes(norm(q))))
-    .sort((a, b) => String(b.modifieLe || '').localeCompare(String(a.modifieLe || '')));
-  const groupes = grouperParMatiere(filtres, data.ressources);
-  const qcmJoue = joue === 'mix'
-    ? {
-      id: 'mix',
-      titre: `Révision · ${filtre === 'all' ? 'tous les QCM' : infoMatiere(data.ressources, filtre).nom}`,
-      matiere: filtre === 'all' ? '' : filtre,
-      questions: filtres.flatMap(x => x.questions.map(y => ({ ...y, _src: x.id }))),
-      stats: Object.assign({}, ...filtres.map(x => x.stats || {})),
-      tentatives: [],
-    }
-    : joue ? data.qcms.find(x => x.id === joue) : null;
-  const nbQuestions = filtres.reduce((s, x) => s + x.questions.length, 0);
-
-  const terminer = (tentative, details) => {
-    const mix = joue === 'mix';
-    commit(d => ({
-      ...d,
-      qcms: d.qcms.map(x => {
-        const siens = details.filter(r => (mix ? r.src === x.id : x.id === joue));
-        if (!siens.length) return x;
-        const stats = { ...(x.stats || {}) };
-        siens.forEach(r => { const s = stats[r.id] || { vu: 0, ok: 0 }; stats[r.id] = { vu: s.vu + 1, ok: s.ok + (r.juste ? 1 : 0), dernier: r.juste }; });
-        return { ...x, stats, tentatives: mix ? (x.tentatives || []) : [...(x.tentatives || []), tentative].slice(-30) };
-      }),
-    }));
-  };
-  const enregistrer = (qcm) => {
-    commit(d => ({ ...d, qcms: d.qcms.some(x => x.id === qcm.id) ? d.qcms.map(x => (x.id === qcm.id ? qcm : x)) : [...d.qcms, qcm] }));
-    setEdit(null);
-  };
-
-  return (
-    <div className="flex flex-col gap-4">
-      {!embedded && (
-        <PageHeader title="QCM" meta={`${pluriel(filtres.length, 'QCM', 'QCM')} · ${pluriel(nbQuestions, 'question')}`}>
-          <Button variant="secondary" className="only-desk" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
-          <Button className="only-desk" onClick={() => setEdit({ matiere: filtre !== 'all' ? filtre : '' })}><Plus size={15} /> QCM</Button>
-        </PageHeader>
-      )}
-
-      <Card className="overflow-hidden">
-        <div className="f-toolbar">
-          <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher un QCM ou un thème" style={{ flex: '1 1 220px' }} />
-          <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
-          {filtres.length > 1 && <Button variant="secondary" onClick={() => setJoue('mix')}><Shuffle size={14} /> Révision mixte</Button>}
-        </div>
-        {(data.demandesQcm || []).filter(d => (d.type || 'qcm') === 'qcm').map(d => (
-          <div key={d.id} className="q-row f-row f-line q-attente">
-            <span className="q-play"><Sparkles size={14} /></span>
-            <span className="l-lib">
-              <span className="truncate t-ink font-medium">{d.titre}</span>
-              <span className="t-muted text-xs">QCM en préparation</span>
-            </span>
-            <span />
-            <span />
-          </div>
-        ))}
-        {filtres.length === 0 ? (
-          <Vide action={!data.qcms.length && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="secondary" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
-              <Button onClick={() => setEdit({})}><Plus size={15} /> QCM</Button>
-            </div>
-          )}>Aucun QCM</Vide>
-        ) : groupes.map(g => (
-          <div key={g.info.cle}>
-            <div className="f-group-h">
-              <Matiere info={g.info} />
-              <span className="t-muted f-num text-xs">{g.items.length}</span>
-            </div>
-            {g.items.map((x, i) => {
-              const best = meilleurScore(x);
-              const rv = aRevoir(x).length;
-              const mt = maitrise(x.stats, x.questions);
-              const derniere = (x.tentatives || []).slice(-1)[0];
-              return (
-                <div key={x.id} className={`q-row f-row ${i > 0 ? 'f-line' : ''}`}>
-                  <button type="button" className="q-play no-touch-grow" onClick={() => setJoue(x.id)} aria-label={`Lancer ${x.titre}`}><Play size={14} /></button>
-                  <button type="button" className="l-lib text-left" onClick={() => setJoue(x.id)}>
-                    <span className="truncate t-ink font-medium">{x.titre}</span>
-                    <span className="t-muted text-xs f-num truncate">
-                      {pluriel(x.questions.length, 'question')}{mt ? ` · ${mt} maîtrisée${mt > 1 ? 's' : ''}` : ''}{rv ? ` · ${rv} à revoir` : ''}{derniere ? ` · ${dateCourte(new Date(derniere.date))}` : ''}
-                    </span>
-                    <span className="q-mini"><span style={{ width: `${x.questions.length ? Math.round((mt / x.questions.length) * 100) : 0}%` }} /></span>
-                  </button>
-                  {best !== null ? <span className={`f-badge f-num ${toneScore(best)}`}>{pct(best)}</span> : <span />}
-                  <RowActions onEdit={() => setEdit(x)} onDelete={() => setSuppr(x)}>
-                    <IconButton label="Exporter" onClick={() => telecharger(`${nomFichier(x.titre)}.json`, exporterQcm(x))} className="only-desk-i"><Download size={14} /></IconButton>
-                  </RowActions>
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </Card>
-
-      {qcmJoue && <QcmJoueur key={qcmJoue.id} qcm={qcmJoue} ressources={data.ressources} onFinish={terminer} onClose={() => setJoue(null)} />}
-      <QcmEditeur open={!!edit} initial={edit} matieres={matieres} onSave={enregistrer} onClose={() => setEdit(null)} />
-      <ImportQcm open={imp} matieres={matieres} ressources={data.ressources} onClose={() => setImp(false)}
-        onImport={(liste) => { commit(d => ({ ...d, qcms: [...d.qcms, ...liste] })); setImp(false); }} />
-      <Confirm open={!!suppr} title="Supprimer le QCM" onClose={() => setSuppr(null)}
-        message={suppr ? `Supprimer « ${suppr.titre} » ?` : ''}
-        onConfirm={() => { const id = suppr.id; commit(d => ({ ...d, qcms: d.qcms.filter(x => x.id !== id) })); setSuppr(null); }} />
-    </div>
-  );
-};
-
 // ============================================================
 // LIENS UNICAEN
 // ============================================================
@@ -4236,133 +4219,69 @@ const ImportCartes = ({ open, matieres, ressources, onImport, onClose }) => {
   );
 };
 
-// ---------- Liste ----------
-const CartesView = ({ data, commit, focus, signal }) => {
-  const matieres = useMatieres(data);
-  const [filtre, setFiltre] = useState(() => (focus && focus.view === 'cartes' && focus.matiere) || 'all');
-  const [q, setQ] = useState('');
-  const [joue, setJoue] = useState(null);
-  const [edit, setEdit] = useState(null);
-  const [imp, setImp] = useState(false);
-  const [suppr, setSuppr] = useState(null);
-  const paquets = data.flashcards || [];
-
-  const vu = useRef(signal.n);
-  useEffect(() => {
-    if (signal.n === vu.current) return;
-    vu.current = signal.n;
-    if (signal.type === 'add') setEdit({ matiere: filtre !== 'all' ? filtre : '' });
-    if (signal.type === 'import') setImp(true);
-  }, [signal, filtre]);
-
-  const filtres = paquets
-    .filter(x => filtre === 'all' || infoMatiere(data.ressources, x.matiere).cle === infoMatiere(data.ressources, filtre).cle)
-    .filter(x => !q.trim() || norm(x.titre).includes(norm(q)) || x.cartes.some(c => norm(`${c.recto} ${c.verso}`).includes(norm(q))))
-    .sort((a, b) => nbAReviser(b) - nbAReviser(a) || String(b.modifieLe || '').localeCompare(String(a.modifieLe || '')));
-  const groupes = grouperParMatiere(filtres, data.ressources);
-  const paquetJoue = joue === 'mix'
-    ? { id: 'mix', titre: `Révision · ${filtre === 'all' ? 'toutes les cartes' : infoMatiere(data.ressources, filtre).nom}`, matiere: filtre === 'all' ? '' : filtre, cartes: filtres.flatMap(p => p.cartes) }
-    : joue ? paquets.find(x => x.id === joue) : null;
-  const attente = (data.demandesQcm || []).filter(d => d.type === 'cartes');
-
-  const noter = (carteId, note) => commit(d => ({
-    ...d,
-    flashcards: (d.flashcards || []).map(p => {
-      if (!p.cartes.some(c => c.id === carteId)) return p;
-      return {
-        ...p,
-        cartes: p.cartes.map(c => {
-          if (c.id !== carteId) return c;
-          const boite = note === 'su' ? Math.min(BOITE_MAX, (c.boite || 1) + 1) : note === 'difficile' ? Math.max(1, c.boite || 1) : 1;
-          const prochaine = new Date();
-          prochaine.setDate(prochaine.getDate() + (note === 'rate' ? 0 : DELAIS_BOITES[boite]));
-          prochaine.setHours(4, 0, 0, 0);
-          return { ...c, boite, vu: (c.vu || 0) + 1, ok: (c.ok || 0) + (note === 'su' ? 1 : 0), prochaine: prochaine.toISOString() };
-        }),
-      };
-    }),
-  }));
-  const enregistrer = (p) => {
-    commit(d => ({ ...d, flashcards: (d.flashcards || []).some(x => x.id === p.id) ? d.flashcards.map(x => (x.id === p.id ? p : x)) : [...(d.flashcards || []), p] }));
-    setEdit(null);
-  };
-  const totalDues = filtres.reduce((s, p) => s + nbAReviser(p), 0);
-
-  return (
-    <div className="flex flex-col gap-4">
-      <Card className="overflow-hidden">
-        <div className="f-toolbar">
-          <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher une carte" style={{ flex: '1 1 220px' }} />
-          <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
-          {filtres.length > 1 && totalDues > 0 && <Button variant="secondary" onClick={() => setJoue('mix')}><Shuffle size={14} /> Tout réviser · {totalDues}</Button>}
-        </div>
-        {attente.map(d => (
-          <div key={d.id} className="q-row f-row f-line q-attente">
-            <span className="q-play"><Sparkles size={14} /></span>
-            <span className="l-lib">
-              <span className="truncate t-ink font-medium">{d.titre}</span>
-              <span className="t-muted text-xs">Flashcards en préparation</span>
-            </span>
-            <span />
-            <span />
-          </div>
-        ))}
-        {filtres.length === 0 ? (
-          <Vide action={!paquets.length && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="secondary" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
-              <Button onClick={() => setEdit({})}><Plus size={15} /> Flashcards</Button>
-            </div>
-          )}>Aucune flashcard</Vide>
-        ) : groupes.map(g => (
-          <div key={g.info.cle}>
-            <div className="f-group-h">
-              <Matiere info={g.info} />
-              <span className="t-muted f-num text-xs">{g.items.length}</span>
-            </div>
-            {g.items.map((p, i) => {
-              const dues = nbAReviser(p);
-              const sues = nbSues(p);
-              return (
-                <div key={p.id} className={`q-row f-row ${i > 0 ? 'f-line' : ''}`}>
-                  <button type="button" className="q-play no-touch-grow" onClick={() => setJoue(p.id)} aria-label={`Réviser ${p.titre}`}><Layers size={14} /></button>
-                  <button type="button" className="l-lib text-left" onClick={() => setJoue(p.id)}>
-                    <span className="truncate t-ink font-medium">{p.titre}</span>
-                    <span className="t-muted text-xs f-num truncate">{pluriel(p.cartes.length, 'carte')}{sues ? ` · ${sues} sue${sues > 1 ? 's' : ''}` : ''}</span>
-                    <span className="q-mini"><span style={{ width: `${p.cartes.length ? Math.round((sues / p.cartes.length) * 100) : 0}%` }} /></span>
-                  </button>
-                  {dues ? <span className="f-badge f-num f-b-wait">{dues} à réviser</span> : <span className="f-badge f-b-ok">À jour</span>}
-                  <RowActions onEdit={() => setEdit(p)} onDelete={() => setSuppr(p)}>
-                    <IconButton label="Exporter" onClick={() => telecharger(`${nomFichier(p.titre)}.json`, exporterPaquet(p))} className="only-desk-i"><Download size={14} /></IconButton>
-                  </RowActions>
-                </div>
-              );
-            })}
-          </div>
-        ))}
-      </Card>
-
-      {paquetJoue && <CartesSession key={paquetJoue.id} paquet={paquetJoue} ressources={data.ressources} onNoter={noter} onClose={() => setJoue(null)} />}
-      <PaquetEditeur open={!!edit} initial={edit} matieres={matieres} onSave={enregistrer} onClose={() => setEdit(null)} />
-      <ImportCartes open={imp} matieres={matieres} ressources={data.ressources} onClose={() => setImp(false)}
-        onImport={(liste) => { commit(d => ({ ...d, flashcards: [...(d.flashcards || []), ...liste] })); setImp(false); }} />
-      <Confirm open={!!suppr} title="Supprimer les flashcards" onClose={() => setSuppr(null)}
-        message={suppr ? `Supprimer « ${suppr.titre} » ?` : ''}
-        onConfirm={() => { const id = suppr.id; commit(d => ({ ...d, flashcards: (d.flashcards || []).filter(x => x.id !== id) })); setSuppr(null); }} />
-    </div>
-  );
-};
 
 // ============================================================
 // PARAMÈTRES
 // ============================================================
 
+const TitreSection = ({ children, action }) => <div className="f-sec-h"><h4>{children}</h4>{action}</div>;
+
 const SettingsModal = ({
-  open, onClose,
+  open, onClose, themePref, onThemeChange, bgEnabled, onBgToggle,
+  nbImport, onImportIcs, onClearIcs, onExport, onImportClick, compte,
+}) => (
+  <Modal open={open} onClose={onClose} title="Paramètres" size="md">
+    <div className="flex flex-col gap-6">
+      <section className="flex flex-col">
+        <TitreSection>Apparence</TitreSection>
+        <div className="f-box">
+          <Ligne label="Thème">
+            <Seg label="Thème" value={themePref} onChange={onThemeChange}
+              options={[{ id: 'auto', label: 'Auto' }, { id: 'light', label: 'Clair' }, { id: 'dark', label: 'Sombre' }]} />
+          </Ligne>
+          <Ligne label="Fond animé"><Switch on={bgEnabled} onChange={onBgToggle} label="Fond animé" /></Ligne>
+        </div>
+      </section>
+
+      <section className="flex flex-col">
+        <TitreSection>Emploi du temps</TitreSection>
+        <div className="f-box">
+          <Ligne label="Importer un fichier .ics" icon={CalendarDays} onClick={onImportIcs}><ChevronRight size={15} className="t-faint" /></Ligne>
+          {nbImport > 0 && (
+            <Ligne label="Cours importés">
+              <span className="t-muted f-num">{nbImport}</span>
+              <Button variant="ghost" size="sm" onClick={onClearIcs} style={{ color: 'var(--neg)' }}>Effacer</Button>
+            </Ligne>
+          )}
+        </div>
+      </section>
+
+      <section className="flex flex-col">
+        <TitreSection action={<span className="text-xs f-num t-muted">{compte}</span>}>Données</TitreSection>
+        <div className="f-box">
+          <Ligne label="Importer mes données" icon={FolderOpen} onClick={onImportClick}><ChevronRight size={15} className="t-faint" /></Ligne>
+          <Ligne label="Exporter mes données" icon={Download} onClick={onExport}><ChevronRight size={15} className="t-faint" /></Ligne>
+        </div>
+      </section>
+    </div>
+  </Modal>
+);
+
+// Identité tirée de la signature Zimbra (nom, formation, coordonnées)
+const lireIdentite = (signature, repli) => {
+  const lignes = String(signature || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const nom = lignes[0] && lignes[0].length <= 40 && !/[@\d/]/.test(lignes[0]) ? lignes[0] : (repli || 'Profil');
+  const formation = lignes[1] && !/@|^https?:|^\+?\d/.test(lignes[1]) ? lignes[1] : '';
+  const email = lignes.find(l => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(l)) || '';
+  const tel = lignes.find(l => /^\+?[\d\s().-]{8,}$/.test(l)) || '';
+  const initiales = nom.split(/\s+/).filter(Boolean).slice(0, 2).map(m => m[0].toUpperCase()).join('');
+  return { nom, formation, email, tel, initiales };
+};
+
+const ProfilModal = ({
+  open, onClose, signature,
   gistId, gistUser, isConnected, syncStatus, syncError, lastSyncAt, onConnect, onDisconnect, onForceSync,
-  themePref, onThemeChange, bgEnabled, onBgToggle,
-  repo, onRepoChange, edtMaj, nbImport, onImportIcs, onClearIcs, geaMaj, onCopierFavori,
-  onExport, onImportClick, compte,
+  repo, onRepoChange, edtMaj, geaMaj, onCopierFavori, obsidian, onObsidian,
 }) => {
   const [tokenInput, setTokenInput] = useState('');
   const [showToken, setShowToken] = useState(false);
@@ -4379,28 +4298,35 @@ const SettingsModal = ({
   const copierId = async () => {
     try { await navigator.clipboard.writeText(gistId); setCopie(true); setTimeout(() => setCopie(false), 1500); } catch { /* presse-papiers indisponible */ }
   };
-  const Titre = ({ children, action }) => <div className="f-sec-h"><h4>{children}</h4>{action}</div>;
+  const id = lireIdentite(signature, gistUser);
   const synchroLabel = syncStatus === 'saving' ? 'Sauvegarde…' : syncStatus === 'loading' ? 'Chargement…' : syncStatus === 'error' ? 'Erreur' : horodatage(lastSyncAt);
   const synchroColor = syncStatus === 'error' ? 'var(--neg)' : (syncStatus === 'saving' || syncStatus === 'loading') ? 'var(--m-wait-2)' : 'var(--m-ok)';
 
   return (
-    <Modal open={open} onClose={onClose} title="Paramètres" size="md">
+    <Modal open={open} onClose={onClose} title="Profil" size="md">
       <div className="flex flex-col gap-6">
-        <section className="flex flex-col">
-          <Titre>Apparence</Titre>
-          <div className="f-box">
-            <Ligne label="Thème">
-              <Seg label="Thème" value={themePref} onChange={onThemeChange}
-                options={[{ id: 'auto', label: 'Auto' }, { id: 'light', label: 'Clair' }, { id: 'dark', label: 'Sombre' }]} />
-            </Ligne>
-            <Ligne label="Fond animé"><Switch on={bgEnabled} onChange={onBgToggle} label="Fond animé" /></Ligne>
-          </div>
-        </section>
+        <div className="pf-tete">
+          <span className="pf-av" aria-hidden="true">{id.initiales || <CircleUser size={22} />}</span>
+          <span className="flex flex-col min-w-0">
+            <b className="t-ink truncate">{id.nom}</b>
+            {id.formation && <span className="t-muted text-xs pf-form">{id.formation}</span>}
+          </span>
+        </div>
+
+        {(id.email || id.tel) && (
+          <section className="flex flex-col">
+            <TitreSection>Coordonnées</TitreSection>
+            <div className="f-box">
+              {id.email && <Ligne label="E-mail"><span className="t-ink3 truncate">{id.email}</span></Ligne>}
+              {id.tel && <Ligne label="Téléphone"><span className="t-ink3 f-num">{id.tel}</span></Ligne>}
+            </div>
+          </section>
+        )}
 
         <section className="flex flex-col">
-          <Titre action={!isConnected && (
+          <TitreSection action={!isConnected && (
             <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" className="f-lien">Créer un token</a>
-          )}>Synchronisation Gist</Titre>
+          )}>Compte GitHub</TitreSection>
           {!isConnected ? (
             <div className="flex flex-col gap-2">
               <div className="flex gap-2">
@@ -4443,7 +4369,7 @@ const SettingsModal = ({
         </section>
 
         <section className="flex flex-col">
-          <Titre>Unicaen</Titre>
+          <TitreSection>Unicaen</TitreSection>
           <div className="f-box">
             <Ligne label="EDT et mails"><span className="t-ink3 f-num">{horodatage(edtMaj)}</span></Ligne>
             <Ligne label="Site GEA">
@@ -4455,21 +4381,16 @@ const SettingsModal = ({
               <input value={repo} onChange={(e) => onRepoChange(e.target.value.trim())} placeholder="compte/etudes"
                 className="f-field f-field-sm f-mono" style={{ maxWidth: 190, fontSize: 12.5 }} aria-label="Dépôt GitHub" autoCapitalize="off" autoCorrect="off" />
             </Ligne>
-            <Ligne label="Importer un fichier .ics" icon={CalendarDays} onClick={onImportIcs}><ChevronRight size={15} className="t-faint" /></Ligne>
-            {nbImport > 0 && (
-              <Ligne label="Cours importés">
-                <span className="t-muted f-num">{nbImport}</span>
-                <Button variant="ghost" size="sm" onClick={onClearIcs} style={{ color: 'var(--neg)' }}>Effacer</Button>
-              </Ligne>
-            )}
           </div>
         </section>
 
         <section className="flex flex-col">
-          <Titre action={<span className="text-xs f-num t-muted">{compte}</span>}>Données</Titre>
+          <TitreSection>Obsidian</TitreSection>
           <div className="f-box">
-            <Ligne label="Importer mes données" icon={FolderOpen} onClick={onImportClick}><ChevronRight size={15} className="t-faint" /></Ligne>
-            <Ligne label="Exporter mes données" icon={Download} onClick={onExport}><ChevronRight size={15} className="t-faint" /></Ligne>
+            <Ligne label="Coffre" icon={Gem} onClick={onObsidian}>
+              <span className="t-muted text-xs f-mono truncate" style={{ maxWidth: 190 }}>{obsidian && obsidian.depot ? `${obsidian.depot}${obsidian.dossier ? `/${obsidian.dossier}` : ''}` : 'Non relié'}</span>
+              <ChevronRight size={15} className="t-faint" />
+            </Ligne>
           </div>
         </section>
       </div>
@@ -4529,7 +4450,6 @@ const NAV = [
   { id: 'mails', label: 'Mails', court: 'Mails', icon: Mail },
   { id: 'notes', label: 'Notes', court: 'Notes', icon: GraduationCap },
   { id: 'ressources', label: 'Ressources', court: 'Ressources', icon: Library },
-  { id: 'obsidian', label: 'Obsidian', court: 'Obsidian', icon: Gem },
 ];
 const SOUS_RESSOURCES = ['fiches', 'qcm', 'cartes', 'podcasts'];
 
@@ -4574,18 +4494,15 @@ function AppInner() {
   const [view, setView] = useState(() => {
     const v = LS.get('etudes_view', 'edt');
     if (SOUS_RESSOURCES.includes(v) || v === 'moodle') return 'ressources';
-    return NAV.some(n => n.id === v) ? v : 'edt';
+    return NAV.some(n => n.id === v) || v === 'obsidian' ? v : 'edt';
   });
-  const [ongletRes, setOngletRes] = useState(() => { const o = LS.get('etudes_res_onglet', 'fiches'); return SOUS_RESSOURCES.includes(o) ? o : 'fiches'; });
-  const choisirOnglet = (o) => { setOngletRes(o); LS.set('etudes_res_onglet', o); };
   const [focus, setFocus] = useState(null);
   const [signal, setSignal] = useState({ type: null, n: 0 });
   const envoyer = (type) => setSignal(s => ({ type, n: s.n + 1 }));
   const goTo = (cible, matiere = null) => {
     const sous = SOUS_RESSOURCES.includes(cible);
     const id = sous ? 'ressources' : cible;
-    if (sous) choisirOnglet(cible);
-    setFocus(matiere ? { view: cible, matiere, n: Date.now() } : null);
+    setFocus(matiere || sous ? { view: cible, matiere, n: Date.now() } : null);
     setView(id); LS.set('etudes_view', id);
     window.scrollTo(0, 0);
   };
@@ -4624,6 +4541,8 @@ function AppInner() {
   const [syncError, setSyncError] = useState('');
   const [lastSyncAt, setLastSyncAt] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showProfil, setShowProfil] = useState(false);
+  const [configObs, setConfigObs] = useState(false);
   const [edtBusy, setEdtBusy] = useState(false);
   const [toast, setToast] = useState('');
   const chargeRef = useRef(false);
@@ -4893,7 +4812,7 @@ function AppInner() {
 
   const actualiserEdt = async () => {
     if (edtBusy) return;
-    if (!isGistConnected) { setShowSettings(true); return; }
+    if (!isGistConnected) { setShowProfil(true); return; }
     setEdtBusy(true);
     const avant = edtDistant?.majLe || '';
     try {
@@ -4941,8 +4860,8 @@ function AppInner() {
     const cle = infoMatiere(ressources, code).cle;
     return {
       moyenne: moyenneEvals(evs),
-      fiches: data.fiches.filter(f => infoMatiere(ressources, f.matiere).cle === cle).length,
-      qcms: data.qcms.filter(q => infoMatiere(ressources, q.matiere).cle === cle).length,
+      fiches: data.fiches.filter(f => !f.archive && infoMatiere(ressources, f.matiere).cle === cle).length,
+      qcms: data.qcms.filter(q => !q.archive && infoMatiere(ressources, q.matiere).cle === cle).length,
     };
   }, [data, ressources]);
 
@@ -4974,12 +4893,7 @@ function AppInner() {
   const actions = {
     edt: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
     notes: [{ label: 'Ajouter une note', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-    ressources: {
-      fiches: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelle fiche', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-      qcm: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouveau QCM', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-      cartes: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelles flashcards', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-      podcasts: [{ label: 'Nouveau podcast', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-    }[ongletRes] || [],
+    ressources: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelle ressource', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
     obsidian: [],
     mails: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
   }[view];
@@ -5013,14 +4927,13 @@ function AppInner() {
               })}
             </nav>
             <div className="mt-auto flex flex-col" style={{ gap: 2 }}>
-              {isGistConnected && (
-                <button type="button" onClick={() => setShowSettings(true)} title={syncTitle} className="f-nav f-nav-sync no-touch-grow">
-                  <span className="f-ic16">{syncIcon(13)}</span>
-                  <span className="truncate" style={syncStatus === 'error' ? { color: 'var(--neg)' } : undefined}>
-                    {syncStatus === 'error' ? 'Erreur de synchro' : syncBusy ? 'Synchronisation…' : 'Synchronisé'}
-                  </span>
-                </button>
-              )}
+              <button type="button" onClick={() => goTo('obsidian')} aria-current={view === 'obsidian' ? 'page' : undefined} className={`f-nav no-touch-grow ${view === 'obsidian' ? 'on' : ''}`}>
+                <Gem size={16} strokeWidth={view === 'obsidian' ? 2.1 : 1.8} /> Obsidian
+              </button>
+              <button type="button" onClick={() => setShowProfil(true)} title={isGistConnected ? syncTitle : undefined} className="f-nav no-touch-grow">
+                <CircleUser size={16} strokeWidth={1.8} /> Profil
+                {isGistConnected && <span className="f-nav-etat">{syncIcon(12)}</span>}
+              </button>
               <button type="button" onClick={() => setShowSettings(true)} className="f-nav no-touch-grow">
                 <SlidersHorizontal size={16} strokeWidth={1.8} /> Paramètres
               </button>
@@ -5032,7 +4945,11 @@ function AppInner() {
               <LogoMark size={28} />
               <span className="t-ink font-semibold" style={{ fontSize: 15 }}>Études</span>
               <div className="ml-auto flex items-center" style={{ gap: 2 }}>
-                {isGistConnected && <IconButton label={syncTitle} onClick={() => setShowSettings(true)} className="f-ibtn-lg">{syncIcon(17)}</IconButton>}
+                <IconButton label="Obsidian" onClick={() => goTo('obsidian')} className={`f-ibtn-lg ${view === 'obsidian' ? 'f-ibtn-on' : ''}`}><Gem size={18} /></IconButton>
+                <IconButton label={isGistConnected ? `Profil · ${syncTitle}` : 'Profil'} onClick={() => setShowProfil(true)} className="f-ibtn-lg pf-btn">
+                  <CircleUser size={19} />
+                  {isGistConnected && <span className={`pf-etat ${syncBusy ? 'pf-attente' : ''}`} style={{ background: syncColor }} />}
+                </IconButton>
                 <IconButton label="Paramètres" onClick={() => setShowSettings(true)} className="f-ibtn-lg"><SlidersHorizontal size={18} /></IconButton>
                 {actions.map(a => (
                   <IconButton key={a.label} label={a.label} onClick={a.fn} className={`f-ibtn-lg ${a.main ? 'f-add' : ''}`}>{a.icon}</IconButton>
@@ -5044,13 +4961,12 @@ function AppInner() {
               <div className="f-wrap">
                 {view === 'edt' && (
                   <EdtView cours={cours} majLe={edtDistant?.majLe} onRefresh={actualiserEdt} refreshing={edtBusy}
-                    onImportIcs={() => icsRef.current?.click()} onOpenSettings={() => setShowSettings(true)}
+                    onImportIcs={() => icsRef.current?.click()} onOpenSettings={() => setShowProfil(true)}
                     onGoto={goTo} compteurs={compteurs} ressources={ressources} modifs={data.edtModifs || {}} onModif={modifierCours} />
                 )}
                 {view === 'notes' && <NotesView key={focus?.n || 'notes'} data={data} commit={commit} focus={focus} signal={signal} />}
                 {view === 'ressources' && (
-                  <RessourcesView data={data} commit={commit} focus={focus} signal={signal} envoyer={envoyer}
-                    onglet={ongletRes} onOnglet={choisirOnglet} token={gistToken} />
+                  <RessourcesView key={focus?.n || 'ressources'} data={data} commit={commit} focus={focus} signal={signal} token={gistToken} />
                 )}
                 {view === 'obsidian' && <ObsidianRubrique data={data} commit={commit} token={gistToken} montrer={montrer} />}
                 {view === 'mails' && (
@@ -5088,16 +5004,24 @@ function AppInner() {
 
         <SettingsModal
           open={showSettings} onClose={() => setShowSettings(false)}
-          gistId={gistId} gistUser={gistUser} isConnected={isGistConnected}
-          syncStatus={syncStatus} syncError={syncError} lastSyncAt={lastSyncAt}
-          onConnect={connectGist} onDisconnect={disconnectGist} onForceSync={() => chargerGist()}
           themePref={themePref} onThemeChange={setThemePref} bgEnabled={bgEnabled} onBgToggle={() => setBgEnabled(v => !v)}
-          repo={repo} onRepoChange={setRepo} edtMaj={edtDistant?.majLe} nbImport={(data.edtImport || []).length}
-          geaMaj={data.gea?.majLe} onCopierFavori={copierFavori}
+          nbImport={(data.edtImport || []).length}
           onImportIcs={() => icsRef.current?.click()}
           onClearIcs={() => { if (window.confirm('Effacer les cours importés ?')) commit(d => ({ ...d, edtImport: [] })); }}
           onExport={exporter} onImportClick={() => jsonRef.current?.click()} compte={compte}
         />
+        <ProfilModal
+          open={showProfil} onClose={() => setShowProfil(false)} signature={edtDistant?.signature}
+          gistId={gistId} gistUser={gistUser} isConnected={isGistConnected}
+          syncStatus={syncStatus} syncError={syncError} lastSyncAt={lastSyncAt}
+          onConnect={connectGist} onDisconnect={disconnectGist} onForceSync={() => chargerGist()}
+          repo={repo} onRepoChange={setRepo} edtMaj={edtDistant?.majLe} geaMaj={data.gea?.majLe} onCopierFavori={copierFavori}
+          obsidian={data.obsidian} onObsidian={() => { setShowProfil(false); setConfigObs(true); }}
+        />
+        {configObs && (
+          <ObsidianConfig initial={data.obsidian} onClose={() => setConfigObs(false)}
+            onSave={(c) => { commit(d => ({ ...d, obsidian: c })); setConfigObs(false); }} />
+        )}
       </div>
     </div>
   );
@@ -5734,4 +5658,23 @@ html[data-touch="1"] .f-overlay > .f-modal:not(.m-sm) {
   padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 html[data-touch="1"] .f-modal-f .f-btn { flex: 1 1 auto; }
+/* Ressources réunies */
+.res-row { grid-template-columns: 34px minmax(0, 1fr) auto auto; }
+.res-ic { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 9px; background: var(--seg); color: var(--ink-2); }
+.res-ic:hover { background: var(--line); color: var(--ink); }
+.res-choix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.res-choix-b { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 92px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font-size: 13.5px; font-weight: 550; }
+.res-choix-b:hover { background: var(--hover-2); }
+@media (min-width: 1024px) { .only-mob { display: none !important; } }
+@media (max-width: 1023px) { .res-row .f-badge { font-size: 11px; } }
+@media (max-width: 520px) { .res-seg svg { display: none; } .res-seg > button { padding: 0 6px; } }
+/* Profil */
+.f-nav-etat { margin-left: auto; display: inline-flex; align-items: center; }
+.pf-btn { position: relative; }
+.pf-etat { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); }
+.pf-attente { animation: pulse 1.6s ease-in-out infinite; }
+.pf-tete { display: flex; align-items: center; gap: 14px; }
+.pf-av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 52px; height: 52px; border-radius: 50%; background: var(--primary); color: var(--on-primary); font-size: 18px; font-weight: 600; letter-spacing: .02em; }
+.pf-tete b { font-size: 16px; font-weight: 600; }
+.pf-form { line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 `;
