@@ -60,7 +60,7 @@ const lireIdentite = (signature, repli) => {
 const ProfilModal = ({
   open, onClose, signature,
   gistId, gistUser, isConnected, syncStatus, syncError, lastSyncAt, onConnect, onDisconnect, onForceSync,
-  repo, onRepoChange, edtMaj, geaMaj, onCopierFavori, obsidian, onObsidian,
+  repo, onRepoChange, edtMaj, geaMaj, onCopierFavori, obsidian, onObsidian, groupes,
 }) => {
   const [tokenInput, setTokenInput] = useState('');
   const [showToken, setShowToken] = useState(false);
@@ -150,6 +150,7 @@ const ProfilModal = ({
         <section className="flex flex-col">
           <TitreSection>Unicaen</TitreSection>
           <div className="f-box">
+            {groupes && <Ligne label="Groupes"><span className="t-ink3 f-num">TD {groupes.td} · TP {groupes.tp}</span></Ligne>}
             <Ligne label="EDT et mails"><span className="t-ink3 f-num">{horodatage(edtMaj)}</span></Ligne>
             <Ligne label="Site GEA">
               <span className="t-ink3 f-num">{horodatage(geaMaj)}</span>
@@ -677,8 +678,11 @@ function AppInner() {
     mails: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
   }[view];
   const mails = (edtDistant && edtDistant.mails) || [];
-  const lusLocaux = new Set(data.mailsLus || []);
-  const nonLus = mails.filter(m => m.nonLu && !lusLocaux.has(m.id)).length;
+  const perso = useMemo(() => groupesPerso(data.gea), [data.gea]);
+  const nonLus = useMemo(() => {
+    const lusLocaux = new Set(data.mailsLus || []);
+    return mails.filter(m => m.nonLu && !lusLocaux.has(m.id) && !lireMail(m, data.mailsMasques, perso).masque).length;
+  }, [mails, data.mailsLus, data.mailsMasques, perso]);
 
   const compte = `${pluriel(data.evaluations.length, 'note')} · ${pluriel(data.fiches.length, 'fiche')} · ${pluriel(data.qcms.length, 'QCM', 'QCM')}`;
 
@@ -794,7 +798,7 @@ function AppInner() {
           gistId={gistId} gistUser={gistUser} isConnected={isGistConnected}
           syncStatus={syncStatus} syncError={syncError} lastSyncAt={lastSyncAt}
           onConnect={connectGist} onDisconnect={disconnectGist} onForceSync={() => chargerGist()}
-          repo={repo} onRepoChange={setRepo} edtMaj={edtDistant?.majLe} geaMaj={data.gea?.majLe} onCopierFavori={copierFavori}
+          repo={repo} onRepoChange={setRepo} edtMaj={edtDistant?.majLe} geaMaj={data.gea?.majLe} onCopierFavori={copierFavori} groupes={perso}
           obsidian={data.obsidian} onObsidian={() => { setShowProfil(false); setConfigObs(true); }}
         />
         {configObs && (
