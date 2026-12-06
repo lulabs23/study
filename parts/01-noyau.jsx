@@ -353,8 +353,11 @@ const statsUE = (ue, evalsMap, malusSemestre) => {
   for (const r of ue.ressources) {
     const coefR = parseNum(r.coef) || 0;
     if (coefR <= 0) continue;
+    // Absence ou non-évaluation : l'évaluation est neutralisée ; une ressource entièrement dispensée ne compte pas
+    const prevues = evalsMap[r.code] || [];
+    const evs = prevues.filter(e => !e.mention);
+    if (prevues.length && !evs.length) continue;
     total += coefR;
-    const evs = evalsMap[r.code] || [];
     const moy = moyenneEvals(evs);
     if (moy !== null) { s += moy * coefR; c += coefR; }
     let wAll = 0, wKnown = 0, known = 0;
@@ -584,12 +587,14 @@ const synchroExamens = (d, cours) => {
     || d.semestres.find(s => s.id === d.semestreActif && contient(s, code))
     || d.semestres.find(s => contient(s, code));
   const voulues = new Map();
+  const fenetres = new Map();
   for (const e of (d.gea && d.gea.evaluations) || []) {
     const r = trouverRessource(d.ressources, e.module) || ressourceDuTitre(e.module || '', '', d.ressources);
     const date = e.date || (e.entre && e.entre[0]) || null;
     const sem = r && semPour(r.code, date ? toISODate(new Date(date)) : null);
     if (!sem) continue;
     voulues.set(e.id, { ressource: r.code, semestreId: sem.id, libelle: e.libelle || 'Évaluation', date: date ? toISODate(new Date(date)) : '' });
+    if (e.entre && e.entre[0] && e.entre[1]) fenetres.set(e.id, [toISODate(addDays(new Date(e.entre[0]), -1)), toISODate(addDays(new Date(e.entre[1]), 1))]);
   }
   const valeurs = () => [...voulues.values()];
   for (const c of cours) {
@@ -603,13 +608,13 @@ const synchroExamens = (d, cours) => {
   }
   let change = false;
   const presentes = new Set();
-  const suite = [];
+  let suite = [];
   for (const e of d.evaluations) {
     if (!e.source) { suite.push(e); continue; }
     presentes.add(e.source);
     const v = !ignores.has(e.source) && voulues.get(e.source);
     if (!v) {
-      if (parseNum(e.note) !== null) suite.push(e); else change = true;
+      if (parseNum(e.note) !== null || e.mention) suite.push(e); else change = true;
       continue;
     }
     const maj = { date: v.date, ressource: v.ressource, semestreId: v.semestreId, ...(e.libelleAuto ? { libelle: v.libelle } : {}) };
@@ -619,6 +624,30 @@ const synchroExamens = (d, cours) => {
     if (presentes.has(source) || ignores.has(source)) continue;
     suite.push({ id: `auto_${source}`, source, libelleAuto: true, note: null, sur: 20, coef: 1, ...v });
     change = true;
+  }
+  // Une note saisie à la main pour une évaluation importée : les deux lignes n'en font qu'une
+  const jour = (x) => new Date(`${x}T12:00:00`).getTime() / 864e5;
+  const memeEval = (m, a) => {
+    if (!m.date || !a.date) return false;
+    const f = fenetres.get(a.source);
+    return f ? m.date >= f[0] && m.date <= f[1] : Math.abs(jour(m.date) - jour(a.date)) <= 3;
+  };
+  const pris = new Set();
+  const fusions = new Map();
+  for (const a of suite) {
+    if (!a.source || parseNum(a.note) !== null || a.mention || !voulues.has(a.source)) continue;
+    const m = suite.find(x => !x.source && !pris.has(x.id) && x.ressource === a.ressource && x.semestreId === a.semestreId && memeEval(x, a));
+    if (m) { pris.add(m.id); fusions.set(m.id, a); }
+  }
+  if (fusions.size) {
+    change = true;
+    const absorbees = new Set([...fusions.values()].map(a => a.id));
+    suite = suite.filter(x => !absorbees.has(x.id)).map(x => {
+      const a = fusions.get(x.id);
+      if (!a) return x;
+      const generique = !String(x.libelle || '').trim() || /^[ée]valuation\s*\d*$/i.test(String(x.libelle).trim());
+      return { ...x, source: a.source, date: a.date, libelle: generique ? a.libelle : x.libelle, libelleAuto: generique };
+    });
   }
   return change ? suite : null;
 };

@@ -13,6 +13,13 @@ const texteObjectif = (st) => {
   return `À viser : ${fmtNote(st.objectif)}`;
 };
 
+// Absence ou non-évaluation : l'évaluation ne compte pas dans la moyenne
+const MENTIONS_EVAL = [
+  { id: 'aucune', label: 'Notée' },
+  { id: 'absence', label: 'Absence', badge: 'Absence' },
+  { id: 'non_evaluee', label: 'Non évaluée', badge: 'Non évaluée' },
+];
+
 const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose }) => {
   const [f, setF] = useState(null);
   useEffect(() => {
@@ -22,12 +29,14 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
       date: (initial && initial.date) || toISODate(new Date()),
       note: initial && initial.note != null && initial.note !== '' ? fmtNum(parseNum(initial.note)) : '',
       sur: initial && initial.sur != null && initial.sur !== '' ? fmtNum(parseNum(initial.sur)) : '20',
-      coef: initial && initial.coef != null && initial.coef !== '' ? fmtNum(parseNum(initial.coef)) : '1' });
+      coef: initial && initial.coef != null && initial.coef !== '' ? fmtNum(parseNum(initial.coef)) : '1',
+      mention: (initial && initial.mention) || 'aucune' });
   }, [open, initial]);
   if (!open || !f) return null;
   const set = (k) => (e) => setF(prev => ({ ...prev, [k]: e.target.value }));
   const note = parseNum(f.note), sur = parseNum(f.sur) || 20, coef = parseNum(f.coef);
-  const sansNote = String(f.note ?? '').trim() === '';
+  const dispense = f.mention !== 'aucune';
+  const sansNote = dispense || String(f.note ?? '').trim() === '';
   const erreur = !sansNote && (note === null || note < 0 || note > sur) ? `Note entre 0 et ${fmtNum(sur)}` : '';
   const ok = f.ressource && !erreur && (coef === null || coef >= 0);
   const vus = new Set();
@@ -47,10 +56,11 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
       sur,
       coef: coef === null ? 1 : coef,
       date: f.date,
+      ...(dispense ? { mention: f.mention } : {}),
     });
   };
   return (
-    <Modal open onClose={onClose} title={f.id ? 'Modifier la note' : 'Nouvelle note'} size="sm"
+    <Modal open onClose={onClose} title={f.id ? 'Modifier la note' : 'Nouvelle note'} size="md"
       footer={(
         <>
           {f.id && <Button variant="ghost" onClick={() => onDelete(f)} style={{ color: 'var(--neg)', marginRight: 'auto' }}>Supprimer</Button>}
@@ -72,7 +82,9 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
         <Field label="Évaluation">
           <Input value={f.libelle} onChange={set('libelle')} placeholder="Contrôle continu 1" />
         </Field>
-        <div className="f-grid3">
+        <Seg fill label="Mention" value={f.mention} onChange={(v) => setF(p => ({ ...p, mention: v }))}
+          options={MENTIONS_EVAL.map(m => ({ id: m.id, label: m.label }))} />
+        {!dispense && <div className="f-grid3">
           <Field label="Note">
             <Input value={f.note} onChange={set('note')} inputMode="decimal" placeholder="À venir" />
           </Field>
@@ -82,7 +94,7 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
           <Field label="Coefficient">
             <Input value={f.coef} onChange={set('coef')} inputMode="decimal" />
           </Field>
-        </div>
+        </div>}
         {erreur && <p className="text-xs t-neg">{erreur}</p>}
         <Field label="Date">
           <Input type="date" value={f.date} onChange={set('date')} />
@@ -195,7 +207,8 @@ const NotesView = ({ data, commit, focus, signal }) => {
               const evs = (evalsMap[r.code] || []).slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
               const moy = moyenneEvals(evs);
               const ouvert = ouverts.has(r.code);
-              const aVenir = evs.filter(e => noteSur20(e) === null).length;
+              const aVenir = evs.filter(e => noteSur20(e) === null && !e.mention).length;
+              const notees = evs.filter(e => noteSur20(e) !== null).length;
               return (
                 <div key={r.code} className={i > 0 ? 'f-line' : ''} data-res={r.code}>
                   <button type="button" className="n-row f-row" onClick={() => basculer(r.code)} aria-expanded={ouvert}>
@@ -203,7 +216,7 @@ const NotesView = ({ data, commit, focus, signal }) => {
                     <span className="n-lib">
                       <span className="truncate t-ink font-medium">{res.nom}</span>
                       <span className="t-muted text-xs f-num truncate">
-                        {res.code} · coef. {fmtNum(parseNum(r.coef))}{evs.length - aVenir ? ` · ${pluriel(evs.length - aVenir, 'note')}` : ''}{aVenir ? ` · ${aVenir} à venir` : ''}
+                        {res.code} · coef. {fmtNum(parseNum(r.coef))}{notees ? ` · ${pluriel(notees, 'note')}` : ''}{aVenir ? ` · ${aVenir} à venir` : ''}
                       </span>
                     </span>
                     <span className="n-track"><Track value={moy || 0} color={res.couleur} /></span>
@@ -223,7 +236,9 @@ const NotesView = ({ data, commit, focus, signal }) => {
                               </span>
                               <span className="t-muted text-xs f-num">{dateCourteISO(e.date)}{coefEval(e) !== 1 ? ` · coef. ${fmtNum(coefEval(e))}` : ''}</span>
                             </span>
-                            {v === null
+                            {e.mention
+                              ? <span className="f-badge f-b-n">{(MENTIONS_EVAL.find(m => m.id === e.mention) || {}).badge || 'Dispensé'}</span>
+                              : v === null
                               ? <span className="f-badge f-b-wait">À venir</span>
                               : <span className="f-num font-medium t-ink">{fmtNum(v)}<span className="t-muted">/{fmtNum(parseNum(e.sur) || 20)}</span></span>}
                             <RowActions onEdit={() => setForm(e)} onDelete={() => setSuppr(e)} />

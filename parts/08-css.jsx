@@ -257,7 +257,11 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 .f-modal-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 12px 12px 20px; border-bottom: 1px solid var(--line); }
 .f-modal-h h3 { font-size: 15px; font-weight: 600; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .f-modal-h h3::first-letter { text-transform: uppercase; }
-.f-modal-b { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px; }
+.f-modal-b { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 20px; }
+input[type="date"].f-field, input[type="time"].f-field { -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; max-width: 100%; text-align: left; }
+input[type="date"].f-field::-webkit-date-and-time-value, input[type="time"].f-field::-webkit-date-and-time-value { text-align: left; margin: 0; min-height: 1.4em; }
+html[data-touch="1"] .f-overlay { overscroll-behavior: none; touch-action: none; }
+html[data-touch="1"] .f-modal-b { touch-action: pan-y; }
 .f-modal-f { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--surface-2); }
 
 /* Emploi du temps */
