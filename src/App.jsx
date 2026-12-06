@@ -1945,7 +1945,42 @@ const FicheEditor = ({ open, initial, matieres, onSave, onClose }) => {
   useEffect(() => {
     if (open) { setF({ titre: '', matiere: '', contenu: '', ...initial }); setVue('ecrire'); }
   }, [open, initial]);
+  // La zone de texte grandit avec la fiche : on écrit dans toute la fenêtre, sans ascenseur interne
+  useEffect(() => {
+    const ta = zone.current;
+    if (!ta) return;
+    const corps = ta.closest('.f-modal-b');
+    const haut = corps ? corps.scrollTop : 0;
+    ta.style.height = 'auto';
+    ta.style.height = `${ta.scrollHeight + 2}px`;
+    if (corps) corps.scrollTop = haut;
+  }, [f && f.contenu, vue, open]);
   if (!open || !f) return null;
+
+  // Entrée dans une liste : la puce suivante est ajoutée ; sur une puce vide, la liste s'arrête
+  const touche = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return;
+    const ta = e.currentTarget;
+    const { selectionStart: s, selectionEnd: fin, value } = ta;
+    if (s !== fin) return;
+    const deb = value.lastIndexOf('\n', s - 1) + 1;
+    const ligne = value.slice(deb, s);
+    const m = ligne.match(/^(\s*)(- \[[ xX]\] |[-*•] |(\d+)\. |> )/);
+    if (!m) return;
+    e.preventDefault();
+    let v, curseur;
+    if (ligne.trim() === m[0].trim()) {
+      v = value.slice(0, deb) + value.slice(s);
+      curseur = deb;
+    } else {
+      const suite = m[3] ? `${m[1]}${Number(m[3]) + 1}. ` : m[2].startsWith('- [') ? `${m[1]}- [ ] ` : `${m[1]}${m[2]}`;
+      v = `${value.slice(0, s)}\n${suite}${value.slice(s)}`;
+      curseur = s + 1 + suite.length;
+    }
+    ta.value = v;
+    ta.setSelectionRange(curseur, curseur);
+    setF(p => ({ ...p, contenu: v }));
+  };
 
   const outil = (o) => {
     const ta = zone.current;
@@ -1985,16 +2020,16 @@ const FicheEditor = ({ open, initial, matieres, onSave, onClose }) => {
           <Field label="Titre"><Input value={f.titre} onChange={(e) => setF(p => ({ ...p, titre: e.target.value }))} placeholder="Titre" /></Field>
           <Field label="Matière" as="div"><MatiereChamp value={f.matiere} onChange={(v) => setF(p => ({ ...p, matiere: v }))} matieres={matieres} /></Field>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 fe-barre">
           <Seg label="Mode" value={vue} onChange={setVue} options={[{ id: 'ecrire', label: 'Écrire' }, { id: 'apercu', label: 'Aperçu' }]} />
           {vue === 'ecrire' && (
-            <div className="flex flex-wrap" style={{ gap: 2 }}>
-              {OUTILS_MD.map(o => { const Ic = o.icon; return <IconButton key={o.label} label={o.label} onClick={() => outil(o)} className="no-touch-grow fe-tool"><Ic size={15} /></IconButton>; })}
+            <div className="flex fe-outils" style={{ gap: 2 }}>
+              {OUTILS_MD.map(o => { const Ic = o.icon; return <IconButton key={o.label} label={o.label} onMouseDown={(e) => e.preventDefault()} onClick={() => outil(o)} className="no-touch-grow fe-tool"><Ic size={15} /></IconButton>; })}
             </div>
           )}
         </div>
         {vue === 'ecrire' ? (
-          <textarea ref={zone} className="f-field fe-zone" value={f.contenu} onChange={(e) => setF(p => ({ ...p, contenu: e.target.value }))}
+          <textarea ref={zone} className="f-field fe-zone" value={f.contenu} onChange={(e) => setF(p => ({ ...p, contenu: e.target.value }))} onKeyDown={touche}
             placeholder="## Notion&#10;- Point clé" spellCheck />
         ) : (
           <div className="fe-apercu">{f.contenu.trim() ? <Markdown texte={f.contenu} /> : <Vide>Fiche vide</Vide>}</div>
@@ -3866,6 +3901,52 @@ const decouperCorps = (corps) => {
   };
 };
 
+// Signatures : séparateur « -- », nom de l'expéditeur seul sur une ligne, ou bloc final de coordonnées
+const FORMULES_FIN = new RegExp(`^(?:${[
+  '(?:bien |très |tres )?cordialement',
+  '(?:bien |très )?sincèrement', 'respectueusement', 'amicalement', 'bien à vous', 'salutations(?: distinguées)?',
+  '(?:restant|je reste|nous restons) à (?:votre|ta|vos) (?:entière )?disposition.{0,70}',
+  'bonne (?:journée|soirée|fin de journée|semaine|fin de semaine|continuation|week-end)(?: à (?:tous|toutes|vous))?',
+  'belle (?:journée|soirée)', 'à bientôt', 'merci(?: d.avance| par avance| beaucoup)?',
+].join('|')})[\\s,.!]*$`, 'i');
+const RE_LIGNE_SIG = /@|https?:\/\/|www\.|\+33|(?:\d{2}[ .]){4}\d{2}|\b(?:t[ée]l|portable|mobile|fax|bureau|poste|département|departement|iut|université|universite|unicaen|maître de conférences|maitre de conferences|professeur|enseignante?|responsable|directeur|directrice|secrétariat|secretariat|scolarité|service|pôle|campus|bâtiment|batiment|parcours)\b/i;
+const motsNom = (t) => norm(t).replace(/[^a-z\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+const retirerSignature = (texte, nom) => {
+  const brut = String(texte || '').trim();
+  let lignes = brut.split('\n');
+  const sep = lignes.findIndex(l => /^--\s?$/.test(l));
+  if (sep > 0) lignes = lignes.slice(0, sep);
+  else {
+    let coupe = -1;
+    const mots = motsNom(nom).split(' ').filter(m => m.length > 1);
+    if (mots.length >= 2) {
+      for (let i = lignes.length - 1; i >= Math.max(1, lignes.length - 15); i--) {
+        const l = motsNom(lignes[i]).replace(/^(mme|m|mr|madame|monsieur|dr|pr)\s+/, '');
+        const ms = l.split(' ');
+        if (l && ms.length <= mots.length + 1 && mots.every(m => ms.includes(m))) { coupe = i; break; }
+      }
+    }
+    if (coupe < 0) {
+      let i = lignes.length - 1, sig = 0, debut = lignes.length;
+      while (i >= 1 && lignes.length - i <= 12) {
+        const l = lignes[i].trim();
+        if (!l) { i--; continue; }
+        if (l.length <= 90 && RE_LIGNE_SIG.test(l)) { sig++; debut = i; i--; continue; }
+        if (l.length <= 40 && /^[\p{Lu}][\p{L}'’.-]+(?:\s+[\p{Lu}][\p{L}'’.-]+){1,3}$/u.test(l)) { debut = i; i--; continue; }
+        break;
+      }
+      if (sig >= 2) coupe = debut;
+    }
+    if (coupe > 0) lignes = lignes.slice(0, coupe);
+  }
+  while (lignes.length > 1) {
+    const l = lignes[lignes.length - 1].trim();
+    if (!l || (l.length <= 90 && FORMULES_FIN.test(l))) { lignes.pop(); continue; }
+    break;
+  }
+  return lignes.join('\n').trim() || brut;
+};
+
 // Groupes de l'étudiant, d'après son emploi du temps GEA (TD C, TP C2…)
 const groupesPerso = (gea) => {
   const td = {}, tp = {};
@@ -3900,7 +3981,9 @@ const cleTypeMail = (m) => norm(nettoyerSujet(m.sujet)).replace(/\d+/g, '#').tri
 const lireMail = (m, regles, perso) => {
   const sujet = nettoyerSujet(m.sujet);
   const de = nettoyerNom(m.de, m.adresse, m.sujet);
-  const { principal, anciens } = decouperCorps(m.corps || m.extrait || '');
+  const corps = decouperCorps(m.corps || m.extrait || '');
+  const principal = corps.principal ? retirerSignature(corps.principal, de) : '';
+  const anciens = corps.anciens.map(a => ({ ...a, texte: retirerSignature(a.texte, a.de) }));
   const extrait = (principal || m.extrait || '').replace(/\s+/g, ' ').trim().slice(0, 180);
   let masque = null, groupes = [];
   if (MAILS_MASQUES_AUTO.some(r => r.test(m.sujet || ''))) masque = 'auto';
@@ -5682,7 +5765,17 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 }
 
 /* Fiches */
-.fe-zone { min-height: 46vh; padding: 12px; font-size: 14px; line-height: 1.6; }
+textarea.fe-zone { min-height: 46vh; padding: 12px; font-size: 14px; line-height: 1.6; resize: none; overflow: hidden; }
+.fe-barre { position: sticky; top: -20px; z-index: 2; margin: -8px -20px 0; padding: 8px 20px; background: var(--surface); }
+.fe-outils { flex-wrap: wrap; }
+html[data-touch="1"] .fe .f-grid2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+html[data-touch="1"] .fe .f-label { display: none; }
+html[data-touch="1"] .fe-barre { flex-wrap: nowrap; gap: 6px; }
+html[data-touch="1"] .fe-outils { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+html[data-touch="1"] .fe-outils::-webkit-scrollbar { display: none; }
+html[data-touch="1"] .fe-tool { width: 36px !important; height: 36px !important; flex: none; }
+html[data-touch="1"] textarea.fe-zone { min-height: calc(100dvh - 250px); padding: 12px 2px; border: 0; box-shadow: none; background: transparent; font-size: 16px !important; line-height: 1.55; }
+html[data-touch="1"] .fe-apercu { min-height: calc(100dvh - 250px); }
 .fe-apercu { min-height: 46vh; }
 .fe-tool { width: 32px; height: 32px; color: var(--ink-3); }
 .f-md { max-width: 74ch; font-size: 15px; line-height: 1.65; color: var(--ink-2); overflow-wrap: anywhere; }
