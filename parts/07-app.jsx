@@ -46,15 +46,22 @@ const SettingsModal = ({
   </Modal>
 );
 
-// Identité tirée de la signature Zimbra (nom, formation, coordonnées)
+// Identité tirée de la signature Zimbra : nom et formation en quelques mots (« BUT1 GEA · IUT de Caen »)
 const lireIdentite = (signature, repli) => {
   const lignes = String(signature || '').split('\n').map(l => l.trim()).filter(Boolean);
   const nom = lignes[0] && lignes[0].length <= 40 && !/[@\d/]/.test(lignes[0]) ? lignes[0] : (repli || 'Profil');
-  const formation = lignes[1] && !/@|^https?:|^\+?\d/.test(lignes[1]) ? lignes[1] : '';
-  const email = lignes.find(l => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(l)) || '';
-  const tel = lignes.find(l => /^\+?[\d\s().-]{8,}$/.test(l)) || '';
+  const brute = lignes[1] && !/@|^https?:|^\+?\d/.test(lignes[1]) ? lignes[1] : '';
+  let bio = '';
+  if (brute) {
+    const formation = (brute.match(/\b(BUT|BTS|DUT|Licence|Master|L[1-3]|M[12])\s*\d?\s*(?:[A-Z]{2,}\b)?/) || [])[0];
+    const ville = (brute.match(/(?:Pôle|Campus|Site)\s+de\s+([\p{Lu}][\p{L}-]+)/u) || [])[1];
+    const etab = /\bIUT\b/.test(brute) ? 'IUT' : /universit/i.test(brute) ? 'Université' : '';
+    bio = formation
+      ? [formation.replace(/\s+/g, ' ').trim(), etab && ville ? `${etab} de ${ville}` : ville || etab].filter(Boolean).join(' · ')
+      : brute.replace(/\s*\([^)]*\)/g, '').replace(/\s*\|\s*/g, ' · ').replace(/^[ÉE]tudiante?\s+en\s+/i, '').trim();
+  }
   const initiales = nom.split(/\s+/).filter(Boolean).slice(0, 2).map(m => m[0].toUpperCase()).join('');
-  return { nom, formation, email, tel, initiales };
+  return { nom, bio, initiales };
 };
 
 const ProfilModal = ({
@@ -78,34 +85,31 @@ const ProfilModal = ({
     try { await navigator.clipboard.writeText(gistId); setCopie(true); setTimeout(() => setCopie(false), 1500); } catch { /* presse-papiers indisponible */ }
   };
   const id = lireIdentite(signature, gistUser);
-  const synchroLabel = syncStatus === 'saving' ? 'Sauvegarde…' : syncStatus === 'loading' ? 'Chargement…' : syncStatus === 'error' ? 'Erreur' : horodatage(lastSyncAt);
-  const synchroColor = syncStatus === 'error' ? 'var(--neg)' : (syncStatus === 'saving' || syncStatus === 'loading') ? 'var(--m-wait-2)' : 'var(--m-ok)';
+  const quand = lastSyncAt ? new Date(lastSyncAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '';
+  const etat = syncStatus === 'saving' ? 'Sauvegarde…' : syncStatus === 'loading' ? 'Chargement…' : syncStatus === 'error' ? 'Erreur de synchronisation'
+    : `Synchronisé${quand ? ` · ${quand}` : ''}`;
+  const etatCouleur = syncStatus === 'error' ? 'var(--neg)' : (syncStatus === 'saving' || syncStatus === 'loading') ? 'var(--m-wait-2)' : 'var(--m-ok)';
 
   return (
     <Modal open={open} onClose={onClose} title="Profil" size="md">
       <div className="flex flex-col gap-6">
         <div className="pf-tete">
           <span className="pf-av" aria-hidden="true">{id.initiales || <CircleUser size={22} />}</span>
-          <span className="flex flex-col min-w-0">
+          <span className="flex flex-col min-w-0" style={{ gap: 2 }}>
             <b className="t-ink truncate">{id.nom}</b>
-            {id.formation && <span className="t-muted text-xs pf-form">{id.formation}</span>}
+            {id.bio && <span className="t-muted pf-bio truncate">{id.bio}</span>}
+            {isConnected && (
+              <span className="flex items-center gap-2 f-num pf-etat-l" style={syncStatus === 'error' ? { color: 'var(--neg)' } : undefined}>
+                <span className="f-dot" style={{ background: etatCouleur }} />{etat}
+              </span>
+            )}
           </span>
         </div>
-
-        {(id.email || id.tel) && (
-          <section className="flex flex-col">
-            <TitreSection>Coordonnées</TitreSection>
-            <div className="f-box">
-              {id.email && <Ligne label="E-mail"><span className="t-ink3 truncate">{id.email}</span></Ligne>}
-              {id.tel && <Ligne label="Téléphone"><span className="t-ink3 f-num">{id.tel}</span></Ligne>}
-            </div>
-          </section>
-        )}
 
         <section className="flex flex-col">
           <TitreSection action={!isConnected && (
             <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" className="f-lien">Créer un token</a>
-          )}>Compte GitHub</TitreSection>
+          )}>Synchronisation Gist</TitreSection>
           {!isConnected ? (
             <div className="flex flex-col gap-2">
               <div className="flex gap-2">
@@ -123,23 +127,17 @@ const ProfilModal = ({
             </div>
           ) : (
             <div className="f-box">
-              <Ligne label="Compte"><span className="truncate t-ink3">{gistUser || '—'}</span></Ligne>
               <Ligne label="Gist">
-                <button type="button" className="f-copy f-mono no-touch-grow" onClick={copierId} title="Copier l'identifiant">
-                  {copie ? <Check size={13} /> : <Copy size={13} />}{gistId.slice(0, 8)}…
+                <button type="button" className="pf-gist f-mono no-touch-grow" onClick={copierId} title="Copier l'identifiant">
+                  {copie ? 'Copié' : gistId.slice(0, 8)}
                 </button>
               </Ligne>
-              <Ligne label="Dernière synchronisation">
-                <span className="flex items-center gap-2 f-num" style={{ color: syncStatus === 'error' ? 'var(--neg)' : 'var(--ink-3)' }}>
-                  <span className="f-dot" style={{ background: synchroColor }} />{synchroLabel}
-                </span>
-              </Ligne>
               {syncError && <p className="text-xs t-neg f-ln">{syncError}</p>}
-              <div className="f-ln" style={{ marginLeft: -8 }}>
+              <div className="f-ln pf-actions">
                 <Button variant="ghost" onClick={onForceSync} disabled={syncStatus === 'loading' || syncStatus === 'saving'} className="no-touch-grow t-ink">
-                  <RefreshCw size={14} className={syncStatus === 'loading' ? 'animate-spin' : ''} /> Recharger
+                  <RefreshCw size={15} className={syncStatus === 'loading' ? 'animate-spin' : ''} /> Recharger
                 </Button>
-                <Button variant="ghost" onClick={() => { if (window.confirm('Déconnecter la synchronisation ?')) onDisconnect(); }} className="no-touch-grow" style={{ color: 'var(--neg)' }}>
+                <Button variant="ghost" onClick={() => { if (window.confirm('Déconnecter la synchronisation ?')) onDisconnect(); }} className="no-touch-grow pf-deco">
                   Déconnecter
                 </Button>
               </div>
@@ -673,7 +671,7 @@ function AppInner() {
   const actions = {
     edt: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
     notes: [{ label: 'Ajouter une note', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-    ressources: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelle ressource', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
+    ressources: [{ label: 'Ajouter une ressource', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
     obsidian: [],
     mails: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
   }[view];

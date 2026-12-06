@@ -251,7 +251,7 @@ const semestreGEA_S1 = () => ({
   nom: 'S1',
   annee: '2026-2027',
   ues: UES_GEA_S1.map(([code, nom, res]) => ({
-    id: uid('ue'), code, nom, ects: 10, bonus: 0, malus: 0,
+    id: uid('ue'), code, nom, ects: 10, bonus: 0,
     ressources: res.map(([c, coef]) => ({ code: c, coef })),
   })),
 });
@@ -293,6 +293,12 @@ const migrer = (d) => {
   if (!out.ressourcesS2) { out.ressources = ajouterRessourcesS2(out.ressources); out.ressourcesS2 = true; }
   if (!out.semestres.length) out.semestres = base.semestres;
   if (!out.semestres.some(s => s.id === out.semestreActif)) out.semestreActif = out.semestres[out.semestres.length - 1].id;
+  // Malus : porté par le semestre et appliqué à toutes ses UE
+  out.semestres = out.semestres.map(s => {
+    if (s.malus !== undefined) return s;
+    const m = Math.max(0, ...(s.ues || []).map(u => parseNum(u.malus) || 0));
+    return { ...s, malus: m || '', ues: (s.ues || []).map(({ malus, ...u }) => u) };
+  });
   out.qcms = out.qcms.map(q => ({ tentatives: [], ...q, questions: (q.questions || []).map(x => ({ id: x.id || uid('q'), ...x })) }));
   return out;
 };
@@ -331,8 +337,8 @@ const evalsParRessource = (evaluations, semestreId) => {
 
 // Moyenne d'UE et note uniforme à obtenir sur tout ce qui reste à évaluer pour atteindre 10.
 // Une ressource sans évaluation prévue compte comme entièrement à venir.
-const statsUE = (ue, evalsMap) => {
-  const bonus = parseNum(ue.bonus) || 0, malus = parseNum(ue.malus) || 0;
+const statsUE = (ue, evalsMap, malusSemestre) => {
+  const bonus = parseNum(ue.bonus) || 0, malus = parseNum(malusSemestre) || 0;
   let s = 0, c = 0, fixe = 0, variable = 0, total = 0;
   for (const r of ue.ressources) {
     const coefR = parseNum(r.coef) || 0;
@@ -562,23 +568,26 @@ const fusionnerCours = (zimbra, gea, ics) => {
 // Renvoie la nouvelle liste d'évaluations, ou null si rien ne change.
 const synchroExamens = (d, cours) => {
   const ignores = new Set(d.examensIgnores || []);
-  const semPour = (code) => d.semestres.find(s => s.id === d.semestreActif && s.ues.some(u => u.ressources.some(r => r.code === code)))
-    || d.semestres.find(s => s.ues.some(u => u.ressources.some(r => r.code === code)));
+  const contient = (s, code) => s.ues.some(u => u.ressources.some(r => r.code === code));
+  const dansDates = (s, date) => date && s.debut && s.fin && String(date).slice(0, 10) >= s.debut && String(date).slice(0, 10) <= s.fin;
+  const semPour = (code, date) => d.semestres.find(s => dansDates(s, date) && contient(s, code))
+    || d.semestres.find(s => s.id === d.semestreActif && contient(s, code))
+    || d.semestres.find(s => contient(s, code));
   const voulues = new Map();
   for (const e of (d.gea && d.gea.evaluations) || []) {
     const r = trouverRessource(d.ressources, e.module) || ressourceDuTitre(e.module || '', '', d.ressources);
-    const sem = r && semPour(r.code);
-    if (!sem) continue;
     const date = e.date || (e.entre && e.entre[0]) || null;
+    const sem = r && semPour(r.code, date ? toISODate(new Date(date)) : null);
+    if (!sem) continue;
     voulues.set(e.id, { ressource: r.code, semestreId: sem.id, libelle: e.libelle || 'Évaluation', date: date ? toISODate(new Date(date)) : '' });
   }
   const valeurs = () => [...voulues.values()];
   for (const c of cours) {
     if (!c.examen || c.masque || !c.code) continue;
     if (String(c.id).startsWith('geaeval_')) continue;
-    const sem = semPour(c.code);
-    if (!sem) continue;
     const jour = toISODate(c.debut);
+    const sem = semPour(c.code, jour);
+    if (!sem) continue;
     if (valeurs().some(v => v.ressource === c.code && v.date === jour)) continue;
     voulues.set(`edt:${c.id}`, { ressource: c.code, semestreId: sem.id, libelle: c.libelleExamen || 'Examen', date: jour });
   }

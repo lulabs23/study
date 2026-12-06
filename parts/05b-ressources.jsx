@@ -322,8 +322,8 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
   const [impression, setImpression] = useState(null);
 
   const nouveau = (t) => setEdit({ type: t, init: { matiere: filtre !== 'all' ? filtre : '' } });
-  const ajouter = () => (type !== 'tout' ? nouveau(type) : setChoix('add'));
-  const importer = () => (type !== 'tout' && type !== 'podcasts' ? setImp(type) : setChoix('import'));
+  const ajouter = () => setChoix('add');
+  const importer = () => setChoix('import');
   const vu = useRef(signal.n);
   useEffect(() => {
     if (signal.n === vu.current) return;
@@ -510,8 +510,7 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Ressources" meta={archives ? `Archives · ${visibles.length}` : pluriel(visibles.length, 'ressource')}>
-        <Button variant="secondary" className="only-desk" onClick={importer}><Upload size={15} /> Importer</Button>
-        <Button className="only-desk" onClick={ajouter}><Plus size={15} /> {type !== 'tout' ? typeRes(type).un : 'Ressource'}</Button>
+        <Button className="only-desk" onClick={ajouter}><Plus size={15} /> Ressource</Button>
       </PageHeader>
       <Seg fill className="res-seg" label="Type de ressource" value={type} onChange={setType}
         options={[{ id: 'tout', label: 'Tout', count: base.length || undefined },
@@ -536,12 +535,7 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
           )}
         </div>
         {visibles.length === 0 ? (
-          <Vide action={!archives && !tous.length && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="secondary" onClick={importer}><Upload size={15} /> Importer</Button>
-              <Button onClick={ajouter}><Plus size={15} /> Ressource</Button>
-            </div>
-          )}>{archives ? 'Aucune archive' : 'Aucune ressource'}</Vide>
+          <Vide action={!archives && !tous.length && <Button onClick={ajouter}><Plus size={15} /> Ressource</Button>}>{archives ? 'Aucune archive' : 'Aucune ressource'}</Vide>
         ) : groupes.map(g => (
           <div key={g.info.cle}>
             <div className="f-group-h">
@@ -582,16 +576,20 @@ const RessourcesView = ({ data, commit, focus, signal, token }) => {
         onImport={(liste) => { commit(d => ({ ...d, flashcards: [...(d.flashcards || []), ...liste] })); setImp(null); }} />
 
       {choix && (
-        <Modal open onClose={() => setChoix(null)} title={choix === 'import' ? 'Importer' : 'Nouvelle ressource'} size="sm">
-          <div className="res-choix">
-            {TYPES_RESSOURCES.filter(t => choix !== 'import' || t.id !== 'podcasts').map(t => {
-              const Ic = t.icon;
-              return (
-                <button key={t.id} type="button" className="res-choix-b" onClick={() => { const c = choix; setChoix(null); if (c === 'import') setImp(t.id); else nouveau(t.id); }}>
-                  <Ic size={22} strokeWidth={1.7} /><span>{t.un}</span>
-                </button>
-              );
-            })}
+        <Modal open onClose={() => setChoix(null)} title="Ajouter une ressource" size="sm">
+          <div className="flex flex-col gap-4">
+            <Seg fill label="Action" value={choix} onChange={setChoix}
+              options={[{ id: 'add', label: 'Créer', icon: <Plus size={15} /> }, { id: 'import', label: 'Importer', icon: <Upload size={15} /> }]} />
+            <div className="res-choix">
+              {TYPES_RESSOURCES.filter(t => choix !== 'import' || t.id !== 'podcasts').map(t => {
+                const Ic = t.icon;
+                return (
+                  <button key={t.id} type="button" className={`res-choix-b ${type === t.id ? 'on' : ''}`} onClick={() => { const c = choix; setChoix(null); if (c === 'import') setImp(t.id); else nouveau(t.id); }}>
+                    <Ic size={22} strokeWidth={1.7} /><span>{t.un}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </Modal>
       )}
