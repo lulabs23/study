@@ -3,12 +3,64 @@
 // PARAMÈTRES
 // ============================================================
 
+const TitreSection = ({ children, action }) => <div className="f-sec-h"><h4>{children}</h4>{action}</div>;
+
 const SettingsModal = ({
-  open, onClose,
+  open, onClose, themePref, onThemeChange, bgEnabled, onBgToggle,
+  nbImport, onImportIcs, onClearIcs, onExport, onImportClick, compte,
+}) => (
+  <Modal open={open} onClose={onClose} title="Paramètres" size="md">
+    <div className="flex flex-col gap-6">
+      <section className="flex flex-col">
+        <TitreSection>Apparence</TitreSection>
+        <div className="f-box">
+          <Ligne label="Thème">
+            <Seg label="Thème" value={themePref} onChange={onThemeChange}
+              options={[{ id: 'auto', label: 'Auto' }, { id: 'light', label: 'Clair' }, { id: 'dark', label: 'Sombre' }]} />
+          </Ligne>
+          <Ligne label="Fond animé"><Switch on={bgEnabled} onChange={onBgToggle} label="Fond animé" /></Ligne>
+        </div>
+      </section>
+
+      <section className="flex flex-col">
+        <TitreSection>Emploi du temps</TitreSection>
+        <div className="f-box">
+          <Ligne label="Importer un fichier .ics" icon={CalendarDays} onClick={onImportIcs}><ChevronRight size={15} className="t-faint" /></Ligne>
+          {nbImport > 0 && (
+            <Ligne label="Cours importés">
+              <span className="t-muted f-num">{nbImport}</span>
+              <Button variant="ghost" size="sm" onClick={onClearIcs} style={{ color: 'var(--neg)' }}>Effacer</Button>
+            </Ligne>
+          )}
+        </div>
+      </section>
+
+      <section className="flex flex-col">
+        <TitreSection action={<span className="text-xs f-num t-muted">{compte}</span>}>Données</TitreSection>
+        <div className="f-box">
+          <Ligne label="Importer mes données" icon={FolderOpen} onClick={onImportClick}><ChevronRight size={15} className="t-faint" /></Ligne>
+          <Ligne label="Exporter mes données" icon={Download} onClick={onExport}><ChevronRight size={15} className="t-faint" /></Ligne>
+        </div>
+      </section>
+    </div>
+  </Modal>
+);
+
+// Identité tirée de la signature Zimbra (nom, formation, coordonnées)
+const lireIdentite = (signature, repli) => {
+  const lignes = String(signature || '').split('\n').map(l => l.trim()).filter(Boolean);
+  const nom = lignes[0] && lignes[0].length <= 40 && !/[@\d/]/.test(lignes[0]) ? lignes[0] : (repli || 'Profil');
+  const formation = lignes[1] && !/@|^https?:|^\+?\d/.test(lignes[1]) ? lignes[1] : '';
+  const email = lignes.find(l => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(l)) || '';
+  const tel = lignes.find(l => /^\+?[\d\s().-]{8,}$/.test(l)) || '';
+  const initiales = nom.split(/\s+/).filter(Boolean).slice(0, 2).map(m => m[0].toUpperCase()).join('');
+  return { nom, formation, email, tel, initiales };
+};
+
+const ProfilModal = ({
+  open, onClose, signature,
   gistId, gistUser, isConnected, syncStatus, syncError, lastSyncAt, onConnect, onDisconnect, onForceSync,
-  themePref, onThemeChange, bgEnabled, onBgToggle,
-  repo, onRepoChange, edtMaj, nbImport, onImportIcs, onClearIcs, geaMaj, onCopierFavori,
-  onExport, onImportClick, compte,
+  repo, onRepoChange, edtMaj, geaMaj, onCopierFavori, obsidian, onObsidian,
 }) => {
   const [tokenInput, setTokenInput] = useState('');
   const [showToken, setShowToken] = useState(false);
@@ -25,28 +77,35 @@ const SettingsModal = ({
   const copierId = async () => {
     try { await navigator.clipboard.writeText(gistId); setCopie(true); setTimeout(() => setCopie(false), 1500); } catch { /* presse-papiers indisponible */ }
   };
-  const Titre = ({ children, action }) => <div className="f-sec-h"><h4>{children}</h4>{action}</div>;
+  const id = lireIdentite(signature, gistUser);
   const synchroLabel = syncStatus === 'saving' ? 'Sauvegarde…' : syncStatus === 'loading' ? 'Chargement…' : syncStatus === 'error' ? 'Erreur' : horodatage(lastSyncAt);
   const synchroColor = syncStatus === 'error' ? 'var(--neg)' : (syncStatus === 'saving' || syncStatus === 'loading') ? 'var(--m-wait-2)' : 'var(--m-ok)';
 
   return (
-    <Modal open={open} onClose={onClose} title="Paramètres" size="md">
+    <Modal open={open} onClose={onClose} title="Profil" size="md">
       <div className="flex flex-col gap-6">
-        <section className="flex flex-col">
-          <Titre>Apparence</Titre>
-          <div className="f-box">
-            <Ligne label="Thème">
-              <Seg label="Thème" value={themePref} onChange={onThemeChange}
-                options={[{ id: 'auto', label: 'Auto' }, { id: 'light', label: 'Clair' }, { id: 'dark', label: 'Sombre' }]} />
-            </Ligne>
-            <Ligne label="Fond animé"><Switch on={bgEnabled} onChange={onBgToggle} label="Fond animé" /></Ligne>
-          </div>
-        </section>
+        <div className="pf-tete">
+          <span className="pf-av" aria-hidden="true">{id.initiales || <CircleUser size={22} />}</span>
+          <span className="flex flex-col min-w-0">
+            <b className="t-ink truncate">{id.nom}</b>
+            {id.formation && <span className="t-muted text-xs pf-form">{id.formation}</span>}
+          </span>
+        </div>
+
+        {(id.email || id.tel) && (
+          <section className="flex flex-col">
+            <TitreSection>Coordonnées</TitreSection>
+            <div className="f-box">
+              {id.email && <Ligne label="E-mail"><span className="t-ink3 truncate">{id.email}</span></Ligne>}
+              {id.tel && <Ligne label="Téléphone"><span className="t-ink3 f-num">{id.tel}</span></Ligne>}
+            </div>
+          </section>
+        )}
 
         <section className="flex flex-col">
-          <Titre action={!isConnected && (
+          <TitreSection action={!isConnected && (
             <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer" className="f-lien">Créer un token</a>
-          )}>Synchronisation Gist</Titre>
+          )}>Compte GitHub</TitreSection>
           {!isConnected ? (
             <div className="flex flex-col gap-2">
               <div className="flex gap-2">
@@ -89,7 +148,7 @@ const SettingsModal = ({
         </section>
 
         <section className="flex flex-col">
-          <Titre>Unicaen</Titre>
+          <TitreSection>Unicaen</TitreSection>
           <div className="f-box">
             <Ligne label="EDT et mails"><span className="t-ink3 f-num">{horodatage(edtMaj)}</span></Ligne>
             <Ligne label="Site GEA">
@@ -101,21 +160,16 @@ const SettingsModal = ({
               <input value={repo} onChange={(e) => onRepoChange(e.target.value.trim())} placeholder="compte/etudes"
                 className="f-field f-field-sm f-mono" style={{ maxWidth: 190, fontSize: 12.5 }} aria-label="Dépôt GitHub" autoCapitalize="off" autoCorrect="off" />
             </Ligne>
-            <Ligne label="Importer un fichier .ics" icon={CalendarDays} onClick={onImportIcs}><ChevronRight size={15} className="t-faint" /></Ligne>
-            {nbImport > 0 && (
-              <Ligne label="Cours importés">
-                <span className="t-muted f-num">{nbImport}</span>
-                <Button variant="ghost" size="sm" onClick={onClearIcs} style={{ color: 'var(--neg)' }}>Effacer</Button>
-              </Ligne>
-            )}
           </div>
         </section>
 
         <section className="flex flex-col">
-          <Titre action={<span className="text-xs f-num t-muted">{compte}</span>}>Données</Titre>
+          <TitreSection>Obsidian</TitreSection>
           <div className="f-box">
-            <Ligne label="Importer mes données" icon={FolderOpen} onClick={onImportClick}><ChevronRight size={15} className="t-faint" /></Ligne>
-            <Ligne label="Exporter mes données" icon={Download} onClick={onExport}><ChevronRight size={15} className="t-faint" /></Ligne>
+            <Ligne label="Coffre" icon={Gem} onClick={onObsidian}>
+              <span className="t-muted text-xs f-mono truncate" style={{ maxWidth: 190 }}>{obsidian && obsidian.depot ? `${obsidian.depot}${obsidian.dossier ? `/${obsidian.dossier}` : ''}` : 'Non relié'}</span>
+              <ChevronRight size={15} className="t-faint" />
+            </Ligne>
           </div>
         </section>
       </div>
@@ -175,7 +229,6 @@ const NAV = [
   { id: 'mails', label: 'Mails', court: 'Mails', icon: Mail },
   { id: 'notes', label: 'Notes', court: 'Notes', icon: GraduationCap },
   { id: 'ressources', label: 'Ressources', court: 'Ressources', icon: Library },
-  { id: 'obsidian', label: 'Obsidian', court: 'Obsidian', icon: Gem },
 ];
 const SOUS_RESSOURCES = ['fiches', 'qcm', 'cartes', 'podcasts'];
 
@@ -220,18 +273,15 @@ function AppInner() {
   const [view, setView] = useState(() => {
     const v = LS.get('etudes_view', 'edt');
     if (SOUS_RESSOURCES.includes(v) || v === 'moodle') return 'ressources';
-    return NAV.some(n => n.id === v) ? v : 'edt';
+    return NAV.some(n => n.id === v) || v === 'obsidian' ? v : 'edt';
   });
-  const [ongletRes, setOngletRes] = useState(() => { const o = LS.get('etudes_res_onglet', 'fiches'); return SOUS_RESSOURCES.includes(o) ? o : 'fiches'; });
-  const choisirOnglet = (o) => { setOngletRes(o); LS.set('etudes_res_onglet', o); };
   const [focus, setFocus] = useState(null);
   const [signal, setSignal] = useState({ type: null, n: 0 });
   const envoyer = (type) => setSignal(s => ({ type, n: s.n + 1 }));
   const goTo = (cible, matiere = null) => {
     const sous = SOUS_RESSOURCES.includes(cible);
     const id = sous ? 'ressources' : cible;
-    if (sous) choisirOnglet(cible);
-    setFocus(matiere ? { view: cible, matiere, n: Date.now() } : null);
+    setFocus(matiere || sous ? { view: cible, matiere, n: Date.now() } : null);
     setView(id); LS.set('etudes_view', id);
     window.scrollTo(0, 0);
   };
@@ -270,6 +320,8 @@ function AppInner() {
   const [syncError, setSyncError] = useState('');
   const [lastSyncAt, setLastSyncAt] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [showProfil, setShowProfil] = useState(false);
+  const [configObs, setConfigObs] = useState(false);
   const [edtBusy, setEdtBusy] = useState(false);
   const [toast, setToast] = useState('');
   const chargeRef = useRef(false);
@@ -539,7 +591,7 @@ function AppInner() {
 
   const actualiserEdt = async () => {
     if (edtBusy) return;
-    if (!isGistConnected) { setShowSettings(true); return; }
+    if (!isGistConnected) { setShowProfil(true); return; }
     setEdtBusy(true);
     const avant = edtDistant?.majLe || '';
     try {
@@ -587,8 +639,8 @@ function AppInner() {
     const cle = infoMatiere(ressources, code).cle;
     return {
       moyenne: moyenneEvals(evs),
-      fiches: data.fiches.filter(f => infoMatiere(ressources, f.matiere).cle === cle).length,
-      qcms: data.qcms.filter(q => infoMatiere(ressources, q.matiere).cle === cle).length,
+      fiches: data.fiches.filter(f => !f.archive && infoMatiere(ressources, f.matiere).cle === cle).length,
+      qcms: data.qcms.filter(q => !q.archive && infoMatiere(ressources, q.matiere).cle === cle).length,
     };
   }, [data, ressources]);
 
@@ -620,12 +672,7 @@ function AppInner() {
   const actions = {
     edt: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
     notes: [{ label: 'Ajouter une note', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-    ressources: {
-      fiches: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelle fiche', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-      qcm: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouveau QCM', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-      cartes: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelles flashcards', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-      podcasts: [{ label: 'Nouveau podcast', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
-    }[ongletRes] || [],
+    ressources: [{ label: 'Importer', icon: <Upload size={18} />, fn: () => envoyer('import') }, { label: 'Nouvelle ressource', icon: <Plus size={19} />, fn: () => envoyer('add'), main: true }],
     obsidian: [],
     mails: [{ label: 'Actualiser', icon: <RefreshCw size={18} className={edtBusy ? 'animate-spin' : ''} />, fn: actualiserEdt }],
   }[view];
@@ -659,14 +706,13 @@ function AppInner() {
               })}
             </nav>
             <div className="mt-auto flex flex-col" style={{ gap: 2 }}>
-              {isGistConnected && (
-                <button type="button" onClick={() => setShowSettings(true)} title={syncTitle} className="f-nav f-nav-sync no-touch-grow">
-                  <span className="f-ic16">{syncIcon(13)}</span>
-                  <span className="truncate" style={syncStatus === 'error' ? { color: 'var(--neg)' } : undefined}>
-                    {syncStatus === 'error' ? 'Erreur de synchro' : syncBusy ? 'Synchronisation…' : 'Synchronisé'}
-                  </span>
-                </button>
-              )}
+              <button type="button" onClick={() => goTo('obsidian')} aria-current={view === 'obsidian' ? 'page' : undefined} className={`f-nav no-touch-grow ${view === 'obsidian' ? 'on' : ''}`}>
+                <Gem size={16} strokeWidth={view === 'obsidian' ? 2.1 : 1.8} /> Obsidian
+              </button>
+              <button type="button" onClick={() => setShowProfil(true)} title={isGistConnected ? syncTitle : undefined} className="f-nav no-touch-grow">
+                <CircleUser size={16} strokeWidth={1.8} /> Profil
+                {isGistConnected && <span className="f-nav-etat">{syncIcon(12)}</span>}
+              </button>
               <button type="button" onClick={() => setShowSettings(true)} className="f-nav no-touch-grow">
                 <SlidersHorizontal size={16} strokeWidth={1.8} /> Paramètres
               </button>
@@ -678,7 +724,11 @@ function AppInner() {
               <LogoMark size={28} />
               <span className="t-ink font-semibold" style={{ fontSize: 15 }}>Études</span>
               <div className="ml-auto flex items-center" style={{ gap: 2 }}>
-                {isGistConnected && <IconButton label={syncTitle} onClick={() => setShowSettings(true)} className="f-ibtn-lg">{syncIcon(17)}</IconButton>}
+                <IconButton label="Obsidian" onClick={() => goTo('obsidian')} className={`f-ibtn-lg ${view === 'obsidian' ? 'f-ibtn-on' : ''}`}><Gem size={18} /></IconButton>
+                <IconButton label={isGistConnected ? `Profil · ${syncTitle}` : 'Profil'} onClick={() => setShowProfil(true)} className="f-ibtn-lg pf-btn">
+                  <CircleUser size={19} />
+                  {isGistConnected && <span className={`pf-etat ${syncBusy ? 'pf-attente' : ''}`} style={{ background: syncColor }} />}
+                </IconButton>
                 <IconButton label="Paramètres" onClick={() => setShowSettings(true)} className="f-ibtn-lg"><SlidersHorizontal size={18} /></IconButton>
                 {actions.map(a => (
                   <IconButton key={a.label} label={a.label} onClick={a.fn} className={`f-ibtn-lg ${a.main ? 'f-add' : ''}`}>{a.icon}</IconButton>
@@ -690,13 +740,12 @@ function AppInner() {
               <div className="f-wrap">
                 {view === 'edt' && (
                   <EdtView cours={cours} majLe={edtDistant?.majLe} onRefresh={actualiserEdt} refreshing={edtBusy}
-                    onImportIcs={() => icsRef.current?.click()} onOpenSettings={() => setShowSettings(true)}
+                    onImportIcs={() => icsRef.current?.click()} onOpenSettings={() => setShowProfil(true)}
                     onGoto={goTo} compteurs={compteurs} ressources={ressources} modifs={data.edtModifs || {}} onModif={modifierCours} />
                 )}
                 {view === 'notes' && <NotesView key={focus?.n || 'notes'} data={data} commit={commit} focus={focus} signal={signal} />}
                 {view === 'ressources' && (
-                  <RessourcesView data={data} commit={commit} focus={focus} signal={signal} envoyer={envoyer}
-                    onglet={ongletRes} onOnglet={choisirOnglet} token={gistToken} />
+                  <RessourcesView key={focus?.n || 'ressources'} data={data} commit={commit} focus={focus} signal={signal} token={gistToken} />
                 )}
                 {view === 'obsidian' && <ObsidianRubrique data={data} commit={commit} token={gistToken} montrer={montrer} />}
                 {view === 'mails' && (
@@ -734,16 +783,24 @@ function AppInner() {
 
         <SettingsModal
           open={showSettings} onClose={() => setShowSettings(false)}
-          gistId={gistId} gistUser={gistUser} isConnected={isGistConnected}
-          syncStatus={syncStatus} syncError={syncError} lastSyncAt={lastSyncAt}
-          onConnect={connectGist} onDisconnect={disconnectGist} onForceSync={() => chargerGist()}
           themePref={themePref} onThemeChange={setThemePref} bgEnabled={bgEnabled} onBgToggle={() => setBgEnabled(v => !v)}
-          repo={repo} onRepoChange={setRepo} edtMaj={edtDistant?.majLe} nbImport={(data.edtImport || []).length}
-          geaMaj={data.gea?.majLe} onCopierFavori={copierFavori}
+          nbImport={(data.edtImport || []).length}
           onImportIcs={() => icsRef.current?.click()}
           onClearIcs={() => { if (window.confirm('Effacer les cours importés ?')) commit(d => ({ ...d, edtImport: [] })); }}
           onExport={exporter} onImportClick={() => jsonRef.current?.click()} compte={compte}
         />
+        <ProfilModal
+          open={showProfil} onClose={() => setShowProfil(false)} signature={edtDistant?.signature}
+          gistId={gistId} gistUser={gistUser} isConnected={isGistConnected}
+          syncStatus={syncStatus} syncError={syncError} lastSyncAt={lastSyncAt}
+          onConnect={connectGist} onDisconnect={disconnectGist} onForceSync={() => chargerGist()}
+          repo={repo} onRepoChange={setRepo} edtMaj={edtDistant?.majLe} geaMaj={data.gea?.majLe} onCopierFavori={copierFavori}
+          obsidian={data.obsidian} onObsidian={() => { setShowProfil(false); setConfigObs(true); }}
+        />
+        {configObs && (
+          <ObsidianConfig initial={data.obsidian} onClose={() => setConfigObs(false)}
+            onSave={(c) => { commit(d => ({ ...d, obsidian: c })); setConfigObs(false); }} />
+        )}
       </div>
     </div>
   );

@@ -622,4 +622,23 @@ html[data-touch="1"] .f-overlay > .f-modal:not(.m-sm) {
   padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 html[data-touch="1"] .f-modal-f .f-btn { flex: 1 1 auto; }
+/* Ressources réunies */
+.res-row { grid-template-columns: 34px minmax(0, 1fr) auto auto; }
+.res-ic { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 9px; background: var(--seg); color: var(--ink-2); }
+.res-ic:hover { background: var(--line); color: var(--ink); }
+.res-choix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.res-choix-b { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 92px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); font-size: 13.5px; font-weight: 550; }
+.res-choix-b:hover { background: var(--hover-2); }
+@media (min-width: 1024px) { .only-mob { display: none !important; } }
+@media (max-width: 1023px) { .res-row .f-badge { font-size: 11px; } }
+@media (max-width: 520px) { .res-seg svg { display: none; } .res-seg > button { padding: 0 6px; } }
+/* Profil */
+.f-nav-etat { margin-left: auto; display: inline-flex; align-items: center; }
+.pf-btn { position: relative; }
+.pf-etat { position: absolute; top: 8px; right: 8px; width: 7px; height: 7px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg); }
+.pf-attente { animation: pulse 1.6s ease-in-out infinite; }
+.pf-tete { display: flex; align-items: center; gap: 14px; }
+.pf-av { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 52px; height: 52px; border-radius: 50%; background: var(--primary); color: var(--on-primary); font-size: 18px; font-weight: 600; letter-spacing: .02em; }
+.pf-tete b { font-size: 16px; font-weight: 600; }
+.pf-form { line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 `;

@@ -255,7 +255,7 @@ const EdtView = ({ cours: tousCours, majLe, onRefresh, refreshing, onImportIcs, 
           <Vide action={(
             <div className="flex flex-wrap justify-center gap-2">
               <Button variant="secondary" onClick={onImportIcs}><Upload size={15} /> Importer un .ics</Button>
-              <Button variant="secondary" onClick={onOpenSettings}><SlidersHorizontal size={15} /> Paramètres</Button>
+              <Button variant="secondary" onClick={onOpenSettings}><CircleUser size={15} /> Profil</Button>
             </div>
           )}>Aucun cours</Vide>
         </Card>

@@ -150,7 +150,7 @@ const ImpressionFiches = ({ fiches, ressources, onFini }) => {
   );
 };
 
-const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClose, onGenererQcm, onImprimer }) => {
+const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClose, onGenererQcm, onImprimer, onArchiver }) => {
   const [masquer, setMasquer] = useState(false);
   if (!fiche) return null;
   const info = infoMatiere(ressources, fiche.matiere);
@@ -163,6 +163,7 @@ const FicheLecteur = ({ fiche, ressources, onEdit, onDelete, onTogglePin, onClos
           </IconButton>
           <IconButton label={fiche.epinglee ? 'Désépingler' : 'Épingler'} onClick={onTogglePin} className={fiche.epinglee ? 'f-ibtn-on' : ''}><Pin size={15} /></IconButton>
           {onImprimer && fiche.contenu.trim() && <IconButton label="Imprimer" onClick={onImprimer}><Printer size={15} /></IconButton>}
+          {onArchiver && <IconButton label={fiche.archive ? 'Désarchiver' : 'Archiver'} onClick={onArchiver}>{fiche.archive ? <ArchiveRestore size={15} /> : <Archive size={15} />}</IconButton>}
         </>
       )}
       footer={(
@@ -258,105 +259,6 @@ const ImportFiches = ({ open, matieres, ressources, onImport, onClose }) => {
         )}
       </div>
     </Modal>
-  );
-};
-
-const FichesView = ({ data, commit, focus, signal, embedded = false, onGenererQcm }) => {
-  const matieres = useMatieres(data);
-  const [impression, setImpression] = useState(null);
-  const [q, setQ] = useState('');
-  const [filtre, setFiltre] = useState(() => (focus && focus.view === 'fiches' && focus.matiere) || 'all');
-  const [lue, setLue] = useState(null);
-  const [edit, setEdit] = useState(null);
-  const [imp, setImp] = useState(false);
-  const [suppr, setSuppr] = useState(null);
-
-  const vu = useRef(signal.n);
-  useEffect(() => {
-    if (signal.n === vu.current) return;
-    vu.current = signal.n;
-    if (signal.type === 'add') setEdit({ matiere: filtre !== 'all' ? filtre : '' });
-    if (signal.type === 'import') setImp(true);
-  }, [signal, filtre]);
-
-  const filtrees = data.fiches
-    .filter(f => filtre === 'all' || infoMatiere(data.ressources, f.matiere).cle === infoMatiere(data.ressources, filtre).cle)
-    .filter(f => { if (!q.trim()) return true; const n = norm(q); return norm(f.titre).includes(n) || norm(f.contenu).includes(n); })
-    .sort((a, b) => (b.epinglee ? 1 : 0) - (a.epinglee ? 1 : 0) || String(b.modifieLe || '').localeCompare(String(a.modifieLe || '')));
-  const groupes = grouperParMatiere(filtrees, data.ressources);
-  const ficheLue = lue ? data.fiches.find(f => f.id === lue) : null;
-
-  const imprimer = (liste) => {
-    if (!liste.length) return;
-    if (estIOS()) partagerFichesPdf(liste, data.ressources); else setImpression(liste);
-  };
-
-  const enregistrer = (fiche) => {
-    commit(d => ({ ...d, fiches: d.fiches.some(f => f.id === fiche.id) ? d.fiches.map(f => (f.id === fiche.id ? fiche : f)) : [...d.fiches, fiche] }));
-    setEdit(null);
-    setLue(fiche.id);
-  };
-
-  return (
-    <div className="flex flex-col gap-4">
-      {!embedded && (
-        <PageHeader title="Fiches" meta={pluriel(filtrees.length, 'fiche')}>
-          <Button variant="secondary" className="only-desk" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
-          <Button className="only-desk" onClick={() => setEdit({ matiere: filtre !== 'all' ? filtre : '' })}><Plus size={15} /> Fiche</Button>
-        </PageHeader>
-      )}
-
-      <Card className="overflow-hidden">
-        <div className="f-toolbar">
-          <SearchInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher dans les fiches" style={{ flex: '1 1 220px' }} />
-          <SelectMatiere tout value={filtre} onChange={setFiltre} ressources={matieres.ressources} libres={matieres.libres} style={{ flex: '1 1 180px' }} />
-          {filtrees.some(f => f.contenu.trim()) && (
-            <IconButton label={`Imprimer ${filtrees.length > 1 ? `les ${filtrees.length} fiches` : 'la fiche'}`} className="f-ibtn-bd"
-              onClick={() => imprimer(filtrees.filter(f => f.contenu.trim()))}><Printer size={15} /></IconButton>
-          )}
-        </div>
-        {filtrees.length === 0 ? (
-          <Vide action={!data.fiches.length && (
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button variant="secondary" onClick={() => setImp(true)}><Upload size={15} /> Importer</Button>
-              <Button onClick={() => setEdit({})}><Plus size={15} /> Fiche</Button>
-            </div>
-          )}>Aucune fiche</Vide>
-        ) : groupes.map(g => (
-          <div key={g.info.cle}>
-            <div className="f-group-h">
-              <Matiere info={g.info} />
-              <span className="t-muted f-num text-xs">{g.items.length}</span>
-            </div>
-            {g.items.map((f, i) => (
-              <button key={f.id} type="button" className={`l-row f-row ${i > 0 ? 'f-line' : ''}`} onClick={() => setLue(f.id)}>
-                <span className="l-lib">
-                  <span className="flex items-center gap-2 min-w-0">
-                    {f.epinglee && <Pin size={13} className="t-muted shrink-0" />}
-                    <span className="truncate t-ink font-medium">{f.titre}</span>
-                  </span>
-                  <span className="t-muted text-xs truncate">{apercuFiche(f.contenu)}</span>
-                </span>
-                <span className="t-muted f-num text-xs shrink-0">{f.modifieLe ? dateCourte(new Date(f.modifieLe)) : ''}</span>
-                <ChevronRight size={15} className="t-faint shrink-0" />
-              </button>
-            ))}
-          </div>
-        ))}
-      </Card>
-
-      {impression && <ImpressionFiches fiches={impression} ressources={data.ressources} onFini={() => setImpression(null)} />}
-      <FicheLecteur fiche={ficheLue} ressources={data.ressources} onClose={() => setLue(null)} onImprimer={() => ficheLue && imprimer([ficheLue])} onGenererQcm={onGenererQcm ? (d) => { onGenererQcm(d); setLue(null); } : null}
-        onEdit={() => { setEdit(ficheLue); setLue(null); }}
-        onDelete={() => setSuppr(ficheLue)}
-        onTogglePin={() => commit(d => ({ ...d, fiches: d.fiches.map(f => (f.id === ficheLue.id ? { ...f, epinglee: !f.epinglee } : f)) }))} />
-      <FicheEditor open={!!edit} initial={edit} matieres={matieres} onSave={enregistrer} onClose={() => setEdit(null)} />
-      <ImportFiches open={imp} matieres={matieres} ressources={data.ressources} onClose={() => setImp(false)}
-        onImport={(liste) => { commit(d => ({ ...d, fiches: [...d.fiches, ...liste] })); setImp(false); }} />
-      <Confirm open={!!suppr} title="Supprimer la fiche" onClose={() => setSuppr(null)}
-        message={suppr ? `Supprimer « ${suppr.titre} » ?` : ''}
-        onConfirm={() => { const id = suppr.id; commit(d => ({ ...d, fiches: d.fiches.filter(f => f.id !== id) })); setSuppr(null); setLue(null); }} />
-    </div>
   );
 };
 
