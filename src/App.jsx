@@ -3848,6 +3848,8 @@ const RE_CLE_TETE = new RegExp(`^\\s*>?\\s*(${CLES_TETE})\\s*:\\s*(.*)$`, 'i');
 const nettoyerTexte = (lignes) => lignes.join('\n')
   .replace(/\n-{20,}\n+Ceci est une copie[\s\S]*$/i, '')
   .replace(/\n+Links:\n-{3,}\n[\s\S]*$/i, '')
+  .replace(/\n[^\n]*\b(Vous recevez ce (?:message|mail|courriel)|Pour (?:vous désinscrire|ne plus recevoir)|Modifier vos préférences de notification)[\s\S]*$/i, '')
+  .replace(/ ?\[\d{1,2}\]/g, '')
   .split('\n').map(l => l.replace(/^\s*>\s?/, '').replace(/\s+$/, '')).join('\n')
   .replace(/\n{3,}/g, '\n\n').trim();
 const decouperCorps = (corps) => {
@@ -3905,11 +3907,12 @@ const decouperCorps = (corps) => {
 const FORMULES_FIN = new RegExp(`^(?:${[
   '(?:bien |très |tres )?cordialement',
   '(?:bien |très )?sincèrement', 'respectueusement', 'amicalement', 'bien à vous', 'salutations(?: distinguées)?',
-  '(?:restant|je reste|nous restons) à (?:votre|ta|vos) (?:entière )?disposition.{0,70}',
+  '(?:restant|je reste|nous restons) à (?:(?:votre|ta|vos) )?(?:entière )?disposition.{0,70}',
+  '(?:sent from|envoyé (?:de|depuis|avec)|get outlook) .{0,110}',
   'bonne (?:journée|soirée|fin de journée|semaine|fin de semaine|continuation|week-end)(?: à (?:tous|toutes|vous))?',
-  'belle (?:journée|soirée)', 'à bientôt', 'merci(?: d.avance| par avance| beaucoup)?',
+  'belle (?:journée|soirée)', '[aà] bientôt', '[aà] très (?:vite|bientôt)', 'merci(?: d.avance| par avance| beaucoup)?',
 ].join('|')})[\\s,.!]*$`, 'i');
-const RE_LIGNE_SIG = /@|https?:\/\/|www\.|\+33|(?:\d{2}[ .]){4}\d{2}|\b(?:t[ée]l|portable|mobile|fax|bureau|poste|département|departement|iut|université|universite|unicaen|maître de conférences|maitre de conferences|professeur|enseignante?|responsable|directeur|directrice|secrétariat|secretariat|scolarité|service|pôle|campus|bâtiment|batiment|parcours)\b/i;
+const RE_LIGNE_SIG = /@|https?:\/\/|www\.|\+33|(?:\d{2}[ .]){4}\d{2}|^\d{5}\s|^[–—-]$|(?:^|[^a-zà-ÿ])(?:t[ée]l|portable|mobile|fax|bureau|poste|d[ée]partement|iut|universit[ée]|unicaen|ma[îi]tre de conf[ée]rences|professeur|enseignante?|responsable|directeur|directrice|direction|secr[ée]tariat|scolarit[ée]|service|p[ôo]le|campus|b[âa]timent|parcours|rue|avenue|boulevard|cedex)(?=$|[^a-zà-ÿ])/i;
 const motsNom = (t) => norm(t).replace(/[^a-z\s-]/g, ' ').replace(/\s+/g, ' ').trim();
 const retirerSignature = (texte, nom) => {
   const brut = String(texte || '').trim();
@@ -3939,9 +3942,12 @@ const retirerSignature = (texte, nom) => {
     }
     if (coupe > 0) lignes = lignes.slice(0, coupe);
   }
+  // Formules de fin, et nom seul sur la dernière ligne (« Hugo Leredde »)
+  const RE_NOM_SEUL = /^[\p{Lu}][\p{L}'’-]+(?:\s+[\p{Lu}][\p{L}'’-]+){1,2}$/u;
   while (lignes.length > 1) {
     const l = lignes[lignes.length - 1].trim();
-    if (!l || (l.length <= 90 && FORMULES_FIN.test(l))) { lignes.pop(); continue; }
+    if (!l || (l.length <= 130 && FORMULES_FIN.test(l))) { lignes.pop(); continue; }
+    if (l.length <= 32 && RE_NOM_SEUL.test(l) && (lignes.length < 2 || !lignes[lignes.length - 2].trim() || FORMULES_FIN.test(lignes[lignes.length - 2].trim()))) { lignes.pop(); continue; }
     break;
   }
   return lignes.join('\n').trim() || brut;
