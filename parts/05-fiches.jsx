@@ -62,7 +62,42 @@ const FicheEditor = ({ open, initial, matieres, onSave, onClose }) => {
   useEffect(() => {
     if (open) { setF({ titre: '', matiere: '', contenu: '', ...initial }); setVue('ecrire'); }
   }, [open, initial]);
+  // La zone de texte grandit avec la fiche : on écrit dans toute la fenêtre, sans ascenseur interne
+  useEffect(() => {
+    const ta = zone.current;
+    if (!ta) return;
+    const corps = ta.closest('.f-modal-b');
+    const haut = corps ? corps.scrollTop : 0;
+    ta.style.height = 'auto';
+    ta.style.height = `${ta.scrollHeight + 2}px`;
+    if (corps) corps.scrollTop = haut;
+  }, [f && f.contenu, vue, open]);
   if (!open || !f) return null;
+
+  // Entrée dans une liste : la puce suivante est ajoutée ; sur une puce vide, la liste s'arrête
+  const touche = (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return;
+    const ta = e.currentTarget;
+    const { selectionStart: s, selectionEnd: fin, value } = ta;
+    if (s !== fin) return;
+    const deb = value.lastIndexOf('\n', s - 1) + 1;
+    const ligne = value.slice(deb, s);
+    const m = ligne.match(/^(\s*)(- \[[ xX]\] |[-*•] |(\d+)\. |> )/);
+    if (!m) return;
+    e.preventDefault();
+    let v, curseur;
+    if (ligne.trim() === m[0].trim()) {
+      v = value.slice(0, deb) + value.slice(s);
+      curseur = deb;
+    } else {
+      const suite = m[3] ? `${m[1]}${Number(m[3]) + 1}. ` : m[2].startsWith('- [') ? `${m[1]}- [ ] ` : `${m[1]}${m[2]}`;
+      v = `${value.slice(0, s)}\n${suite}${value.slice(s)}`;
+      curseur = s + 1 + suite.length;
+    }
+    ta.value = v;
+    ta.setSelectionRange(curseur, curseur);
+    setF(p => ({ ...p, contenu: v }));
+  };
 
   const outil = (o) => {
     const ta = zone.current;
@@ -102,16 +137,16 @@ const FicheEditor = ({ open, initial, matieres, onSave, onClose }) => {
           <Field label="Titre"><Input value={f.titre} onChange={(e) => setF(p => ({ ...p, titre: e.target.value }))} placeholder="Titre" /></Field>
           <Field label="Matière" as="div"><MatiereChamp value={f.matiere} onChange={(v) => setF(p => ({ ...p, matiere: v }))} matieres={matieres} /></Field>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 fe-barre">
           <Seg label="Mode" value={vue} onChange={setVue} options={[{ id: 'ecrire', label: 'Écrire' }, { id: 'apercu', label: 'Aperçu' }]} />
           {vue === 'ecrire' && (
-            <div className="flex flex-wrap" style={{ gap: 2 }}>
-              {OUTILS_MD.map(o => { const Ic = o.icon; return <IconButton key={o.label} label={o.label} onClick={() => outil(o)} className="no-touch-grow fe-tool"><Ic size={15} /></IconButton>; })}
+            <div className="flex fe-outils" style={{ gap: 2 }}>
+              {OUTILS_MD.map(o => { const Ic = o.icon; return <IconButton key={o.label} label={o.label} onMouseDown={(e) => e.preventDefault()} onClick={() => outil(o)} className="no-touch-grow fe-tool"><Ic size={15} /></IconButton>; })}
             </div>
           )}
         </div>
         {vue === 'ecrire' ? (
-          <textarea ref={zone} className="f-field fe-zone" value={f.contenu} onChange={(e) => setF(p => ({ ...p, contenu: e.target.value }))}
+          <textarea ref={zone} className="f-field fe-zone" value={f.contenu} onChange={(e) => setF(p => ({ ...p, contenu: e.target.value }))} onKeyDown={touche}
             placeholder="## Notion&#10;- Point clé" spellCheck />
         ) : (
           <div className="fe-apercu">{f.contenu.trim() ? <Markdown texte={f.contenu} /> : <Vide>Fiche vide</Vide>}</div>

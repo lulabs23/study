@@ -463,7 +463,17 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 }
 
 /* Fiches */
-.fe-zone { min-height: 46vh; padding: 12px; font-size: 14px; line-height: 1.6; }
+textarea.fe-zone { min-height: 46vh; padding: 12px; font-size: 14px; line-height: 1.6; resize: none; overflow: hidden; }
+.fe-barre { position: sticky; top: -20px; z-index: 2; margin: -8px -20px 0; padding: 8px 20px; background: var(--surface); }
+.fe-outils { flex-wrap: wrap; }
+html[data-touch="1"] .fe .f-grid2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+html[data-touch="1"] .fe .f-label { display: none; }
+html[data-touch="1"] .fe-barre { flex-wrap: nowrap; gap: 6px; }
+html[data-touch="1"] .fe-outils { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; min-width: 0; }
+html[data-touch="1"] .fe-outils::-webkit-scrollbar { display: none; }
+html[data-touch="1"] .fe-tool { width: 36px !important; height: 36px !important; flex: none; }
+html[data-touch="1"] textarea.fe-zone { min-height: calc(100dvh - 250px); padding: 12px 2px; border: 0; box-shadow: none; background: transparent; font-size: 16px !important; line-height: 1.55; }
+html[data-touch="1"] .fe-apercu { min-height: calc(100dvh - 250px); }
 .fe-apercu { min-height: 46vh; }
 .fe-tool { width: 32px; height: 32px; color: var(--ink-3); }
 .f-md { max-width: 74ch; font-size: 15px; line-height: 1.65; color: var(--ink-2); overflow-wrap: anywhere; }

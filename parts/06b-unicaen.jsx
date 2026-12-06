@@ -153,6 +153,52 @@ const decouperCorps = (corps) => {
   };
 };
 
+// Signatures : séparateur « -- », nom de l'expéditeur seul sur une ligne, ou bloc final de coordonnées
+const FORMULES_FIN = new RegExp(`^(?:${[
+  '(?:bien |très |tres )?cordialement',
+  '(?:bien |très )?sincèrement', 'respectueusement', 'amicalement', 'bien à vous', 'salutations(?: distinguées)?',
+  '(?:restant|je reste|nous restons) à (?:votre|ta|vos) (?:entière )?disposition.{0,70}',
+  'bonne (?:journée|soirée|fin de journée|semaine|fin de semaine|continuation|week-end)(?: à (?:tous|toutes|vous))?',
+  'belle (?:journée|soirée)', 'à bientôt', 'merci(?: d.avance| par avance| beaucoup)?',
+].join('|')})[\\s,.!]*$`, 'i');
+const RE_LIGNE_SIG = /@|https?:\/\/|www\.|\+33|(?:\d{2}[ .]){4}\d{2}|\b(?:t[ée]l|portable|mobile|fax|bureau|poste|département|departement|iut|université|universite|unicaen|maître de conférences|maitre de conferences|professeur|enseignante?|responsable|directeur|directrice|secrétariat|secretariat|scolarité|service|pôle|campus|bâtiment|batiment|parcours)\b/i;
+const motsNom = (t) => norm(t).replace(/[^a-z\s-]/g, ' ').replace(/\s+/g, ' ').trim();
+const retirerSignature = (texte, nom) => {
+  const brut = String(texte || '').trim();
+  let lignes = brut.split('\n');
+  const sep = lignes.findIndex(l => /^--\s?$/.test(l));
+  if (sep > 0) lignes = lignes.slice(0, sep);
+  else {
+    let coupe = -1;
+    const mots = motsNom(nom).split(' ').filter(m => m.length > 1);
+    if (mots.length >= 2) {
+      for (let i = lignes.length - 1; i >= Math.max(1, lignes.length - 15); i--) {
+        const l = motsNom(lignes[i]).replace(/^(mme|m|mr|madame|monsieur|dr|pr)\s+/, '');
+        const ms = l.split(' ');
+        if (l && ms.length <= mots.length + 1 && mots.every(m => ms.includes(m))) { coupe = i; break; }
+      }
+    }
+    if (coupe < 0) {
+      let i = lignes.length - 1, sig = 0, debut = lignes.length;
+      while (i >= 1 && lignes.length - i <= 12) {
+        const l = lignes[i].trim();
+        if (!l) { i--; continue; }
+        if (l.length <= 90 && RE_LIGNE_SIG.test(l)) { sig++; debut = i; i--; continue; }
+        if (l.length <= 40 && /^[\p{Lu}][\p{L}'’.-]+(?:\s+[\p{Lu}][\p{L}'’.-]+){1,3}$/u.test(l)) { debut = i; i--; continue; }
+        break;
+      }
+      if (sig >= 2) coupe = debut;
+    }
+    if (coupe > 0) lignes = lignes.slice(0, coupe);
+  }
+  while (lignes.length > 1) {
+    const l = lignes[lignes.length - 1].trim();
+    if (!l || (l.length <= 90 && FORMULES_FIN.test(l))) { lignes.pop(); continue; }
+    break;
+  }
+  return lignes.join('\n').trim() || brut;
+};
+
 // Groupes de l'étudiant, d'après son emploi du temps GEA (TD C, TP C2…)
 const groupesPerso = (gea) => {
   const td = {}, tp = {};
@@ -187,7 +233,9 @@ const cleTypeMail = (m) => norm(nettoyerSujet(m.sujet)).replace(/\d+/g, '#').tri
 const lireMail = (m, regles, perso) => {
   const sujet = nettoyerSujet(m.sujet);
   const de = nettoyerNom(m.de, m.adresse, m.sujet);
-  const { principal, anciens } = decouperCorps(m.corps || m.extrait || '');
+  const corps = decouperCorps(m.corps || m.extrait || '');
+  const principal = corps.principal ? retirerSignature(corps.principal, de) : '';
+  const anciens = corps.anciens.map(a => ({ ...a, texte: retirerSignature(a.texte, a.de) }));
   const extrait = (principal || m.extrait || '').replace(/\s+/g, ' ').trim().slice(0, 180);
   let masque = null, groupes = [];
   if (MAILS_MASQUES_AUTO.some(r => r.test(m.sujet || ''))) masque = 'auto';
