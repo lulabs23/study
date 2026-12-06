@@ -353,8 +353,11 @@ const statsUE = (ue, evalsMap, malusSemestre) => {
   for (const r of ue.ressources) {
     const coefR = parseNum(r.coef) || 0;
     if (coefR <= 0) continue;
+    // Absence ou non-évaluation : l'évaluation est neutralisée ; une ressource entièrement dispensée ne compte pas
+    const prevues = evalsMap[r.code] || [];
+    const evs = prevues.filter(e => !e.mention);
+    if (prevues.length && !evs.length) continue;
     total += coefR;
-    const evs = evalsMap[r.code] || [];
     const moy = moyenneEvals(evs);
     if (moy !== null) { s += moy * coefR; c += coefR; }
     let wAll = 0, wKnown = 0, known = 0;
@@ -584,12 +587,14 @@ const synchroExamens = (d, cours) => {
     || d.semestres.find(s => s.id === d.semestreActif && contient(s, code))
     || d.semestres.find(s => contient(s, code));
   const voulues = new Map();
+  const fenetres = new Map();
   for (const e of (d.gea && d.gea.evaluations) || []) {
     const r = trouverRessource(d.ressources, e.module) || ressourceDuTitre(e.module || '', '', d.ressources);
     const date = e.date || (e.entre && e.entre[0]) || null;
     const sem = r && semPour(r.code, date ? toISODate(new Date(date)) : null);
     if (!sem) continue;
     voulues.set(e.id, { ressource: r.code, semestreId: sem.id, libelle: e.libelle || 'Évaluation', date: date ? toISODate(new Date(date)) : '' });
+    if (e.entre && e.entre[0] && e.entre[1]) fenetres.set(e.id, [toISODate(addDays(new Date(e.entre[0]), -1)), toISODate(addDays(new Date(e.entre[1]), 1))]);
   }
   const valeurs = () => [...voulues.values()];
   for (const c of cours) {
@@ -603,13 +608,13 @@ const synchroExamens = (d, cours) => {
   }
   let change = false;
   const presentes = new Set();
-  const suite = [];
+  let suite = [];
   for (const e of d.evaluations) {
     if (!e.source) { suite.push(e); continue; }
     presentes.add(e.source);
     const v = !ignores.has(e.source) && voulues.get(e.source);
     if (!v) {
-      if (parseNum(e.note) !== null) suite.push(e); else change = true;
+      if (parseNum(e.note) !== null || e.mention) suite.push(e); else change = true;
       continue;
     }
     const maj = { date: v.date, ressource: v.ressource, semestreId: v.semestreId, ...(e.libelleAuto ? { libelle: v.libelle } : {}) };
@@ -619,6 +624,30 @@ const synchroExamens = (d, cours) => {
     if (presentes.has(source) || ignores.has(source)) continue;
     suite.push({ id: `auto_${source}`, source, libelleAuto: true, note: null, sur: 20, coef: 1, ...v });
     change = true;
+  }
+  // Une note saisie à la main pour une évaluation importée : les deux lignes n'en font qu'une
+  const jour = (x) => new Date(`${x}T12:00:00`).getTime() / 864e5;
+  const memeEval = (m, a) => {
+    if (!m.date || !a.date) return false;
+    const f = fenetres.get(a.source);
+    return f ? m.date >= f[0] && m.date <= f[1] : Math.abs(jour(m.date) - jour(a.date)) <= 3;
+  };
+  const pris = new Set();
+  const fusions = new Map();
+  for (const a of suite) {
+    if (!a.source || parseNum(a.note) !== null || a.mention || !voulues.has(a.source)) continue;
+    const m = suite.find(x => !x.source && !pris.has(x.id) && x.ressource === a.ressource && x.semestreId === a.semestreId && memeEval(x, a));
+    if (m) { pris.add(m.id); fusions.set(m.id, a); }
+  }
+  if (fusions.size) {
+    change = true;
+    const absorbees = new Set([...fusions.values()].map(a => a.id));
+    suite = suite.filter(x => !absorbees.has(x.id)).map(x => {
+      const a = fusions.get(x.id);
+      if (!a) return x;
+      const generique = !String(x.libelle || '').trim() || /^[ée]valuation\s*\d*$/i.test(String(x.libelle).trim());
+      return { ...x, source: a.source, date: a.date, libelle: generique ? a.libelle : x.libelle, libelleAuto: generique };
+    });
   }
   return change ? suite : null;
 };
@@ -1519,6 +1548,13 @@ const texteObjectif = (st) => {
   return `À viser : ${fmtNote(st.objectif)}`;
 };
 
+// Absence ou non-évaluation : l'évaluation ne compte pas dans la moyenne
+const MENTIONS_EVAL = [
+  { id: 'aucune', label: 'Notée' },
+  { id: 'absence', label: 'Absence', badge: 'Absence' },
+  { id: 'non_evaluee', label: 'Non évaluée', badge: 'Non évaluée' },
+];
+
 const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose }) => {
   const [f, setF] = useState(null);
   useEffect(() => {
@@ -1528,12 +1564,14 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
       date: (initial && initial.date) || toISODate(new Date()),
       note: initial && initial.note != null && initial.note !== '' ? fmtNum(parseNum(initial.note)) : '',
       sur: initial && initial.sur != null && initial.sur !== '' ? fmtNum(parseNum(initial.sur)) : '20',
-      coef: initial && initial.coef != null && initial.coef !== '' ? fmtNum(parseNum(initial.coef)) : '1' });
+      coef: initial && initial.coef != null && initial.coef !== '' ? fmtNum(parseNum(initial.coef)) : '1',
+      mention: (initial && initial.mention) || 'aucune' });
   }, [open, initial]);
   if (!open || !f) return null;
   const set = (k) => (e) => setF(prev => ({ ...prev, [k]: e.target.value }));
   const note = parseNum(f.note), sur = parseNum(f.sur) || 20, coef = parseNum(f.coef);
-  const sansNote = String(f.note ?? '').trim() === '';
+  const dispense = f.mention !== 'aucune';
+  const sansNote = dispense || String(f.note ?? '').trim() === '';
   const erreur = !sansNote && (note === null || note < 0 || note > sur) ? `Note entre 0 et ${fmtNum(sur)}` : '';
   const ok = f.ressource && !erreur && (coef === null || coef >= 0);
   const vus = new Set();
@@ -1553,10 +1591,11 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
       sur,
       coef: coef === null ? 1 : coef,
       date: f.date,
+      ...(dispense ? { mention: f.mention } : {}),
     });
   };
   return (
-    <Modal open onClose={onClose} title={f.id ? 'Modifier la note' : 'Nouvelle note'} size="sm"
+    <Modal open onClose={onClose} title={f.id ? 'Modifier la note' : 'Nouvelle note'} size="md"
       footer={(
         <>
           {f.id && <Button variant="ghost" onClick={() => onDelete(f)} style={{ color: 'var(--neg)', marginRight: 'auto' }}>Supprimer</Button>}
@@ -1578,7 +1617,9 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
         <Field label="Évaluation">
           <Input value={f.libelle} onChange={set('libelle')} placeholder="Contrôle continu 1" />
         </Field>
-        <div className="f-grid3">
+        <Seg fill label="Mention" value={f.mention} onChange={(v) => setF(p => ({ ...p, mention: v }))}
+          options={MENTIONS_EVAL.map(m => ({ id: m.id, label: m.label }))} />
+        {!dispense && <div className="f-grid3">
           <Field label="Note">
             <Input value={f.note} onChange={set('note')} inputMode="decimal" placeholder="À venir" />
           </Field>
@@ -1588,7 +1629,7 @@ const EvalForm = ({ open, initial, sem, ressources, onSave, onDelete, onClose })
           <Field label="Coefficient">
             <Input value={f.coef} onChange={set('coef')} inputMode="decimal" />
           </Field>
-        </div>
+        </div>}
         {erreur && <p className="text-xs t-neg">{erreur}</p>}
         <Field label="Date">
           <Input type="date" value={f.date} onChange={set('date')} />
@@ -1701,7 +1742,8 @@ const NotesView = ({ data, commit, focus, signal }) => {
               const evs = (evalsMap[r.code] || []).slice().sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
               const moy = moyenneEvals(evs);
               const ouvert = ouverts.has(r.code);
-              const aVenir = evs.filter(e => noteSur20(e) === null).length;
+              const aVenir = evs.filter(e => noteSur20(e) === null && !e.mention).length;
+              const notees = evs.filter(e => noteSur20(e) !== null).length;
               return (
                 <div key={r.code} className={i > 0 ? 'f-line' : ''} data-res={r.code}>
                   <button type="button" className="n-row f-row" onClick={() => basculer(r.code)} aria-expanded={ouvert}>
@@ -1709,7 +1751,7 @@ const NotesView = ({ data, commit, focus, signal }) => {
                     <span className="n-lib">
                       <span className="truncate t-ink font-medium">{res.nom}</span>
                       <span className="t-muted text-xs f-num truncate">
-                        {res.code} · coef. {fmtNum(parseNum(r.coef))}{evs.length - aVenir ? ` · ${pluriel(evs.length - aVenir, 'note')}` : ''}{aVenir ? ` · ${aVenir} à venir` : ''}
+                        {res.code} · coef. {fmtNum(parseNum(r.coef))}{notees ? ` · ${pluriel(notees, 'note')}` : ''}{aVenir ? ` · ${aVenir} à venir` : ''}
                       </span>
                     </span>
                     <span className="n-track"><Track value={moy || 0} color={res.couleur} /></span>
@@ -1729,7 +1771,9 @@ const NotesView = ({ data, commit, focus, signal }) => {
                               </span>
                               <span className="t-muted text-xs f-num">{dateCourteISO(e.date)}{coefEval(e) !== 1 ? ` · coef. ${fmtNum(coefEval(e))}` : ''}</span>
                             </span>
-                            {v === null
+                            {e.mention
+                              ? <span className="f-badge f-b-n">{(MENTIONS_EVAL.find(m => m.id === e.mention) || {}).badge || 'Dispensé'}</span>
+                              : v === null
                               ? <span className="f-badge f-b-wait">À venir</span>
                               : <span className="f-num font-medium t-ink">{fmtNum(v)}<span className="t-muted">/{fmtNum(parseNum(e.sur) || 20)}</span></span>}
                             <RowActions onEdit={() => setForm(e)} onDelete={() => setSuppr(e)} />
@@ -5617,7 +5661,11 @@ textarea.f-field { height: auto; padding: 8px 10px; line-height: 1.5; resize: ve
 .f-modal-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 12px 12px 20px; border-bottom: 1px solid var(--line); }
 .f-modal-h h3 { font-size: 15px; font-weight: 600; color: var(--ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .f-modal-h h3::first-letter { text-transform: uppercase; }
-.f-modal-b { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 20px; }
+.f-modal-b { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 20px; }
+input[type="date"].f-field, input[type="time"].f-field { -webkit-appearance: none; appearance: none; display: block; width: 100%; min-width: 0; max-width: 100%; text-align: left; }
+input[type="date"].f-field::-webkit-date-and-time-value, input[type="time"].f-field::-webkit-date-and-time-value { text-align: left; margin: 0; min-height: 1.4em; }
+html[data-touch="1"] .f-overlay { overscroll-behavior: none; touch-action: none; }
+html[data-touch="1"] .f-modal-b { touch-action: pan-y; }
 .f-modal-f { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); background: var(--surface-2); }
 
 /* Emploi du temps */
