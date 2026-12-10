@@ -1,6 +1,7 @@
 name: EDT Unicaen
 
 # Récupère l'emploi du temps et les derniers mails Unicaen et les écrit dans le Gist de l'application.
+# Notifie aussi les appareils abonnés (Profil → Notifications) des nouveaux mails et des cours ajoutés.
 # Envoie aussi les réponses rédigées dans l'application, marque comme lus les mails ouverts
 # et génère les QCM demandés depuis une fiche (Gemini : secret GEMINI_API_KEY, clé gratuite de Google AI Studio).
 # Secrets requis (Settings → Secrets and variables → Actions) :
@@ -34,6 +35,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+
+      # Envoi des notifications (nouveaux mails, cours ajoutés) ; sans ce module, tout le reste fonctionne
+      - name: Module de notifications
+        run: npm install --no-save --no-package-lock --no-audit --no-fund --prefix scripts web-push@3.6.7
+        continue-on-error: true
 
       - name: Récupérer l'emploi du temps et les mails
         run: node scripts/edt-unicaen.mjs
