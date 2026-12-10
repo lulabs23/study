@@ -190,6 +190,13 @@ const EdtView = ({ cours: tousCours, majLe, onRefresh, refreshing, onImportIcs, 
   useEffect(() => { LS.set('etudes_edt_cm', sansCM ? '1' : ''); }, [sansCM]);
   const cours = useMemo(() => tousCours.filter(c => (voirMasques || !c.masque) && !(sansCM && c.type === 'CM' && !c.examen)), [tousCours, voirMasques, sansCM]);
   const aDesCM = useMemo(() => tousCours.some(c => c.type === 'CM'), [tousCours]);
+  // Un seul bouton, à chaque appui : CM masqués → tous les cours (masqués compris) → affichage normal
+  const affichage = voirMasques ? 'tout' : sansCM ? 'sansCM' : 'normal';
+  const changerAffichage = () => {
+    if (voirMasques) { setVoirMasques(false); setSansCM(false); }
+    else if (sansCM) { setSansCM(false); setVoirMasques(true); }
+    else setSansCM(true);
+  };
   const detail = detailId ? tousCours.find(c => c.id === detailId) : null;
   const enEdition = editId ? tousCours.find(c => c.id === editId) : null;
   const setDetail = (c) => setDetailId(c ? c.id : null);
@@ -285,13 +292,17 @@ const EdtView = ({ cours: tousCours, majLe, onRefresh, refreshing, onImportIcs, 
           <IconButton label="Semaine suivante" onClick={() => allerSemaine(1)} className="f-ibtn-bd"><ChevronRight size={16} /></IconButton>
         </div>
         <Seg label="Affichage" value={mode} onChange={setMode} options={[{ id: 'jour', label: 'Jour' }, { id: 'semaine', label: 'Semaine' }]} />
-        <IconButton label={voirMasques ? 'Cacher les cours masqués' : `Afficher les cours masqués (${nbMasques})`} onClick={() => setVoirMasques(v => !v)}
-          className={`f-ibtn-bd ${voirMasques ? 'f-ibtn-on' : ''} ${nbMasques > 0 || voirMasques ? '' : 'edt-vide'}`}>
-          {voirMasques ? <Eye size={15} /> : <EyeOff size={15} />}
-        </IconButton>
-        <button type="button" onClick={() => setSansCM(v => !v)} aria-pressed={sansCM}
-          title={sansCM ? 'Afficher les CM' : 'Masquer les CM'} aria-label={sansCM ? 'Afficher les CM' : 'Masquer les CM'}
-          className={`f-ibtn f-ibtn-bd edt-cm ${sansCM ? 'off' : ''} ${aDesCM ? '' : 'edt-vide'}`}>CM</button>
+        {(() => {
+          const titre = affichage === 'normal' ? 'Masquer les CM'
+            : affichage === 'sansCM' ? `Afficher tous les cours${nbMasques ? `, masqués compris (${nbMasques})` : ''}`
+            : 'Revenir à l’affichage habituel';
+          return (
+            <button type="button" onClick={changerAffichage} title={titre} aria-label={titre}
+              className={`f-ibtn f-ibtn-bd edt-cm ${affichage === 'sansCM' ? 'off' : ''} ${affichage === 'tout' ? 'f-ibtn-on' : ''} ${aDesCM || nbMasques > 0 || affichage !== 'normal' ? '' : 'edt-vide'}`}>
+              {affichage === 'tout' ? <Eye size={15} /> : 'CM'}
+            </button>
+          );
+        })()}
         <IconButton label={titreMaj} onClick={onRefresh} className="f-ibtn-bd only-desk">
           <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
         </IconButton>
