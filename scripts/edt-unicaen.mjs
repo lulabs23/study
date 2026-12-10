@@ -120,6 +120,64 @@ for (const a of corps.appt || []) {
   }
 }
 
+// ---------- Repris de l'application : groupes, mails masqués, titres des cours ----------
+const normTexte = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+const sansPrefixe = (t) => String(t || '').trim().replace(/^S\d+\s*-\s*(?:[A-Z]{1,6}\d?\s+)?/, '').trim();
+const titreCours = (titre) => sansPrefixe(String(titre || '').replace(/\[[^\]]*\]/g, ' ').replace(/\s+-\s+Salle\s*:.*$/i, ' ').replace(/\s{2,}/g, ' '))
+  .replace(/^[\s\-–—:|·]+/, '').trim() || 'Cours';
+const RE_PICTO_DEBUT = /^[\s\p{Extended_Pictographic}\u{1F7E0}-\u{1F7FF}⬛⬜■-◿️‍]+/u;
+const nettoyerSujet = (s) => {
+  const brut = String(s || '').normalize('NFC').trim();
+  let t = brut, avant;
+  do {
+    avant = t;
+    t = t.replace(/^\s*(?:(?:re|tr|fwd?|fw|réf)\s*(?:\[\d+\])?\s*:\s*)+/i, '')
+      .replace(/^\s*\[[^\]]*\]\s*/, '').replace(/\s*\[[^\]]*\]\s*$/, '')
+      .replace(/^\s*\([^)]*\)\s*/, '').replace(/\s*\([^)]*\)\s*$/, '')
+      .replace(RE_PICTO_DEBUT, '')
+      .replace(/^[\s\-–—:|/·•]+|[\s\-–—:|/·•]+$/g, '');
+  } while (t !== avant);
+  t = t.replace(/\s*\[[^\]]*\]\s*/g, ' ').replace(/\(\s*[A-Z0-9][A-Z0-9._-]{2,}\s*\)/g, ' ');
+  if (/^S\d+\s*-/.test(t)) t = sansPrefixe(t);
+  t = t.replace(/\s{2,}/g, ' ').replace(/^[\s\-–—:|/·•]+|[\s\-–—:|/·•]+$/g, '').trim();
+  return t || brut;
+};
+const groupesPerso = (gea) => {
+  const td = {}, tp = {};
+  ((gea && gea.edt) || []).forEach(c => {
+    const g = String(c.groupes || '');
+    const lt = g.match(/\bTD\s*([A-H])\b/g) || [];
+    if (lt.length === 1) { const l = lt[0].slice(-1); td[l] = (td[l] || 0) + 1; }
+    (g.match(/\bTP\s*([A-H][12])\b/g) || []).forEach(x => { const k = x.replace(/^TP\s*/, ''); tp[k] = (tp[k] || 0) + 1; });
+  });
+  const top = (o, def) => Object.entries(o).sort((a, b) => b[1] - a[1])[0]?.[0] || def;
+  return { td: top(td, 'C'), tp: top(tp, 'C2') };
+};
+const groupesCites = (texte) => {
+  const t = String(texte || '');
+  const out = new Set();
+  for (const m of t.matchAll(/\bTD\s*-?\s*([A-F])\b/g)) out.add(m[1]);
+  for (const m of t.matchAll(/\bTP\s*-?\s*([A-F][12]?)\b/g)) out.add(m[1]);
+  for (const m of t.matchAll(/\b[Gg][Rr][Oo][Uu][Pp][Ee][Ss]?\s+([A-F][12]?(?:\s*(?:,|&|\/|\+|-|et|ET|Et)\s*(?:(?:le\s+|du\s+)?[Gg]roupe\s+)?[A-F][12]?)*)\b/g)) {
+    m[1].split(/\s*(?:,|&|\/|\+|-|\bet\b|\bET\b|\bEt\b|\bgroupe\b|\bGroupe\b|\ble\b|\bdu\b)\s*/).forEach(g => { if (/^[A-F][12]?$/.test(g)) out.add(g); });
+  }
+  return [...out];
+};
+const RE_SAUF_GROUPES = /\b(?:sauf|excepté|hormis|hors|à part)\s+(?:pour\s+)?(?:les?\s+|la\s+)?(?:[Gg]roupes?\s+|TD\s*|TP\s*)([A-F][12]?(?:\s*(?:,|&|\/|et|ET)\s*(?:(?:le\s+)?[Gg]roupe\s+)?[A-F][12]?)*)\b/g;
+const RE_TOUS_GROUPES = /\b(tous les groupes|toute la promo(tion)?|tous les GEA\s*1|l'ensemble des groupes)\b/i;
+const MAILS_MASQUES_AUTO = [/^\s*\[ECAMPUS\]\s*Enregistrement disponible/i];
+// Même décision que l'application : masqué automatiquement, par une règle ou parce qu'il vise un autre groupe
+const mailMasque = (m, regles, perso) => {
+  if (MAILS_MASQUES_AUTO.some(r => r.test(m.sujet || ''))) return true;
+  if (regles.includes(normTexte(nettoyerSujet(m.sujet)).replace(/\d+/g, '#').trim())) return true;
+  const texte = `${m.sujet || ''}\n${String(m.corps || m.extrait || '').slice(0, 700)}`;
+  const exclus = [...texte.matchAll(RE_SAUF_GROUPES)].flatMap(x => groupesCites(`groupes ${x[1]}`));
+  const groupes = groupesCites(texte.replace(RE_SAUF_GROUPES, ' '));
+  const mien = groupes.includes(perso.td) || groupes.includes(perso.tp);
+  if (exclus.includes(perso.td) || exclus.includes(perso.tp)) return true;
+  return groupes.length > 0 && !mien && !RE_TOUS_GROUPES.test(texte);
+};
+
 // ---------- Gist ----------
 const gh = async (chemin, options = {}) => {
   const res = await fetch(`https://api.github.com${chemin}`, {
@@ -153,6 +211,8 @@ let envoyes = [];
 let ancienneSignature = '';
 let anciensQcmsIA = [];
 let ancienneSignatureHtml = '';
+let idsCoursAvant = null;  // cours déjà connus (notifications des cours ajoutés)
+let finPlageAvant = '';
 const fichier = gist.files && gist.files[FICHIER_EDT];
 if (fichier) {
   try {
@@ -164,6 +224,8 @@ if (fichier) {
     ancienneSignature = typeof contenu.signature === 'string' ? contenu.signature : '';
     anciensQcmsIA = Array.isArray(contenu.qcmsIA) ? contenu.qcmsIA : [];
     ancienneSignatureHtml = typeof contenu.signatureHtml === 'string' ? contenu.signatureHtml : '';
+    idsCoursAvant = new Set((contenu.cours || []).map(c => c.id));
+    finPlageAvant = (contenu.plage && contenu.plage.fin) || '';
   } catch { anciens = []; }
 }
 
@@ -327,6 +389,48 @@ if (authToken) {
   } catch (e) {
     console.log(`::warning::Signature non récupérée (${e.message}).`);
   }
+}
+
+// Mention ajoutée à la signature, après la ligne de formation (« … BUT1 GEA · Groupe C »).
+// Variable SIGNATURE_MENTION du workflow pour la changer ; vide pour ne rien ajouter.
+const MENTION_SIGNATURE = (env.SIGNATURE_MENTION ?? 'Groupe C').trim();
+const sansBlancs = (t) => String(t || '').replace(/\s+/g, '').toLowerCase();
+const echapperHtml = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const ajouterMention = (texte, html, mention) => {
+  if (!mention || !texte || sansBlancs(texte).includes(sansBlancs(mention))) return { texte, html };
+  const lignes = texte.split('\n');
+  let i = lignes.findIndex((l, k) => k > 0 && /\b(BUT|BTS|DUT|Licence|Master|GEA)\b/i.test(l));
+  if (i < 0) i = lignes.length > 1 ? 1 : 0;
+  const cible = lignes[i].trim();
+  lignes[i] = `${lignes[i].replace(/\s+$/, '')} · ${mention}`;
+  let nouveauHtml = html;
+  if (html) {
+    // Morceaux pairs : texte ; impairs : balises. On repère le morceau où s'achève la ligne visée.
+    const morceaux = String(html).split(/(<[^>]*>)/);
+    const but = sansBlancs(cible);
+    let place = -1;
+    for (let a = 0; but && a < morceaux.length && place < 0; a += 2) {
+      if (!sansBlancs(decoderEntites(morceaux[a]))) continue;
+      let acc = '';
+      for (let b = a; b < morceaux.length; b += 2) {
+        acc += sansBlancs(decoderEntites(morceaux[b]));
+        if (acc.includes(but)) { place = b; break; }
+        if (!but.startsWith(acc) && !acc.startsWith(but)) break;
+      }
+    }
+    if (place >= 0) {
+      morceaux[place] = `${morceaux[place].replace(/\s+$/, '')} · ${echapperHtml(mention)}`;
+      nouveauHtml = morceaux.join('');
+    } else {
+      nouveauHtml = `${html}<div>${echapperHtml(mention)}</div>`;
+    }
+  }
+  return { texte: lignes.join('\n'), html: nouveauHtml };
+};
+if (signature || signatureHtml) {
+  const r = ajouterMention(signature, signatureHtml, MENTION_SIGNATURE);
+  signature = r.texte;
+  signatureHtml = r.html;
 }
 
 // ---------- Actions demandées depuis l'application ----------
@@ -504,6 +608,79 @@ let qcmsIA = anciensQcmsIA;
   qcmsIA = qcmsIA.filter((x, i) => enCours.has(x.id) || i >= qcmsIA.length - 5);
 }
 
+// ---------- Notifications (Web Push) : nouveaux mails et cours ajoutés ----------
+// Les clés VAPID sont créées une fois et rangées dans le Gist privé (push.json) ;
+// les abonnements des appareils viennent des données de l'application (notifs.abonnements).
+const FICHIER_PUSH = 'push.json';
+let push = null;
+let pushModifie = false;
+let nbNotifs = 0;
+let webpush = null;
+try { webpush = (await import('web-push')).default; } catch { webpush = null; }
+const fichierPush = gist.files && gist.files[FICHIER_PUSH];
+if (fichierPush) {
+  try { push = JSON.parse(fichierPush.truncated ? await (await fetch(fichierPush.raw_url)).text() : fichierPush.content); } catch { push = null; }
+}
+if (webpush && !(push && push.publicKey && push.privateKey)) {
+  const cles = webpush.generateVAPIDKeys();
+  push = { publicKey: cles.publicKey, privateKey: cles.privateKey, morts: [] };
+  pushModifie = true;
+}
+if (webpush && push) {
+  const prefs = donnees.notifs || {};
+  const morts = new Set(Array.isArray(push.morts) ? push.morts : []);
+  const abonnements = (Array.isArray(prefs.abonnements) ? prefs.abonnements : [])
+    .filter(a => a && a.endpoint && a.keys && a.keys.p256dh && a.keys.auth && !morts.has(a.endpoint));
+  const messages = [];
+  const court = (t, n) => { const x = String(t || '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+
+  // Mails : nouveaux et non lus, hors mails masqués dans l'application
+  if (prefs.mails !== false && mails && anciensMails.length) {
+    const vus = new Set(anciensMails.map(m => m.id));
+    const perso = groupesPerso(donnees.gea);
+    const regles = Array.isArray(donnees.mailsMasques) ? donnees.mailsMasques : [];
+    const nouveaux = mails.filter(m => !vus.has(m.id) && m.nonLu && !mailMasque(m, regles, perso));
+    if (nouveaux.length === 1) {
+      const m = nouveaux[0];
+      messages.push({ titre: court(String(m.de || 'Nouveau mail').replace(/\s*<[^>]*>/g, ''), 60), corps: court(nettoyerSujet(m.sujet) || m.extrait, 140), vue: 'mails' });
+    } else if (nouveaux.length > 1) {
+      messages.push({ titre: `${nouveaux.length} nouveaux mails`, corps: court(nouveaux.slice(0, 3).map(m => nettoyerSujet(m.sujet)).join(' · '), 160), vue: 'mails' });
+    }
+  }
+
+  // Cours : apparus dans la période déjà suivie (et pas au bout de la plage qui avance), à venir, non masqués
+  if (prefs.cours !== false && idsCoursAvant && finPlageAvant) {
+    const maintenantISO = maintenant.toISOString();
+    const modifs = donnees.edtModifs || {};
+    const masque = (c) => !!((modifs[`id:${c.id}`] || {}).masque || (modifs[`t:${normTexte(c.titre)}`] || {}).masque);
+    const nouveaux = cours.filter(c => !idsCoursAvant.has(c.id) && c.debut >= maintenantISO && c.debut < finPlageAvant && !masque(c));
+    const quand = (iso) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+    const nom = (c) => court(titreCours(c.titre), 60);
+    if (nouveaux.length === 1) {
+      messages.push({ titre: 'Nouveau cours', corps: `${nom(nouveaux[0])} · ${quand(nouveaux[0].debut)}`, vue: 'edt' });
+    } else if (nouveaux.length > 1) {
+      messages.push({ titre: `${nouveaux.length} nouveaux cours`, corps: court(nouveaux.slice(0, 3).map(c => `${nom(c)} (${quand(c.debut)})`).join(' · '), 180), vue: 'edt' });
+    }
+  }
+
+  if (messages.length && abonnements.length) {
+    webpush.setVapidDetails(`https://github.com/${env.GITHUB_REPOSITORY || 'lulabs23/study'}`, push.publicKey, push.privateKey);
+    for (const message of messages) {
+      for (const a of abonnements) {
+        if (morts.has(a.endpoint)) continue;
+        try {
+          await webpush.sendNotification({ endpoint: a.endpoint, keys: a.keys }, JSON.stringify(message), { TTL: 6 * 3600 });
+          nbNotifs++;
+        } catch (e) {
+          if (e && (e.statusCode === 404 || e.statusCode === 410)) { morts.add(a.endpoint); pushModifie = true; }
+          else console.log(`::warning::Notification non envoyée (${(e && e.statusCode) || (e && e.message) || 'erreur'}).`);
+        }
+      }
+    }
+  }
+  if (pushModifie) push = { ...push, morts: [...morts].slice(-50) };
+}
+
 const tous = [...anciens, ...cours].sort((x, y) => x.debut.localeCompare(y.debut));
 const edt = {
   version: 1,
@@ -516,11 +693,15 @@ const edt = {
   signature: authToken ? signature : ancienneSignature,
   signatureHtml: authToken ? signatureHtml : ancienneSignatureHtml,
   qcmsIA,
+  ...(push && push.publicKey ? { push: { cle: push.publicKey } } : {}),
 };
 
 await gh(`/gists/${gistId}`, {
   method: 'PATCH',
-  body: JSON.stringify({ files: { [FICHIER_EDT]: { content: JSON.stringify(edt) } } }),
+  body: JSON.stringify({ files: {
+    [FICHIER_EDT]: { content: JSON.stringify(edt) },
+    ...(pushModifie && push ? { [FICHIER_PUSH]: { content: JSON.stringify(push) } } : {}),
+  } }),
 });
 
-console.log(`${cours.length} cours récupérés (${formatZimbra(debutPlage)} → ${formatZimbra(finPlage)}), ${anciens.length} conservés${mails ? `, ${mails.length} mails` : ''}.`);
+console.log(`${cours.length} cours récupérés (${formatZimbra(debutPlage)} → ${formatZimbra(finPlage)}), ${anciens.length} conservés${mails ? `, ${mails.length} mails` : ''}${nbNotifs ? `, ${nbNotifs} notification(s)` : ''}.`);
