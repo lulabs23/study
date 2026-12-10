@@ -1333,6 +1333,13 @@ const EdtView = ({ cours: tousCours, majLe, onRefresh, refreshing, onImportIcs, 
   useEffect(() => { LS.set('etudes_edt_cm', sansCM ? '1' : ''); }, [sansCM]);
   const cours = useMemo(() => tousCours.filter(c => (voirMasques || !c.masque) && !(sansCM && c.type === 'CM' && !c.examen)), [tousCours, voirMasques, sansCM]);
   const aDesCM = useMemo(() => tousCours.some(c => c.type === 'CM'), [tousCours]);
+  // Un seul bouton, à chaque appui : CM masqués → tous les cours (masqués compris) → affichage normal
+  const affichage = voirMasques ? 'tout' : sansCM ? 'sansCM' : 'normal';
+  const changerAffichage = () => {
+    if (voirMasques) { setVoirMasques(false); setSansCM(false); }
+    else if (sansCM) { setSansCM(false); setVoirMasques(true); }
+    else setSansCM(true);
+  };
   const detail = detailId ? tousCours.find(c => c.id === detailId) : null;
   const enEdition = editId ? tousCours.find(c => c.id === editId) : null;
   const setDetail = (c) => setDetailId(c ? c.id : null);
@@ -1428,13 +1435,17 @@ const EdtView = ({ cours: tousCours, majLe, onRefresh, refreshing, onImportIcs, 
           <IconButton label="Semaine suivante" onClick={() => allerSemaine(1)} className="f-ibtn-bd"><ChevronRight size={16} /></IconButton>
         </div>
         <Seg label="Affichage" value={mode} onChange={setMode} options={[{ id: 'jour', label: 'Jour' }, { id: 'semaine', label: 'Semaine' }]} />
-        <IconButton label={voirMasques ? 'Cacher les cours masqués' : `Afficher les cours masqués (${nbMasques})`} onClick={() => setVoirMasques(v => !v)}
-          className={`f-ibtn-bd ${voirMasques ? 'f-ibtn-on' : ''} ${nbMasques > 0 || voirMasques ? '' : 'edt-vide'}`}>
-          {voirMasques ? <Eye size={15} /> : <EyeOff size={15} />}
-        </IconButton>
-        <button type="button" onClick={() => setSansCM(v => !v)} aria-pressed={sansCM}
-          title={sansCM ? 'Afficher les CM' : 'Masquer les CM'} aria-label={sansCM ? 'Afficher les CM' : 'Masquer les CM'}
-          className={`f-ibtn f-ibtn-bd edt-cm ${sansCM ? 'off' : ''} ${aDesCM ? '' : 'edt-vide'}`}>CM</button>
+        {(() => {
+          const titre = affichage === 'normal' ? 'Masquer les CM'
+            : affichage === 'sansCM' ? `Afficher tous les cours${nbMasques ? `, masqués compris (${nbMasques})` : ''}`
+            : 'Revenir à l’affichage habituel';
+          return (
+            <button type="button" onClick={changerAffichage} title={titre} aria-label={titre}
+              className={`f-ibtn f-ibtn-bd edt-cm ${affichage === 'sansCM' ? 'off' : ''} ${affichage === 'tout' ? 'f-ibtn-on' : ''} ${aDesCM || nbMasques > 0 || affichage !== 'normal' ? '' : 'edt-vide'}`}>
+              {affichage === 'tout' ? <Eye size={15} /> : 'CM'}
+            </button>
+          );
+        })()}
         <IconButton label={titreMaj} onClick={onRefresh} className="f-ibtn-bd only-desk">
           <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
         </IconButton>
@@ -4655,6 +4666,7 @@ const ProfilModal = ({
   open, onClose, signature,
   gistId, gistUser, isConnected, syncStatus, syncError, lastSyncAt, onConnect, onDisconnect, onForceSync,
   repo, onRepoChange, edtMaj, geaMaj, onCopierFavori, obsidian, onObsidian, groupes,
+  pushEtat, notifs, onActiverNotifs, onDesactiverNotifs, onNotifsType,
 }) => {
   const [tokenInput, setTokenInput] = useState('');
   const [showToken, setShowToken] = useState(false);
@@ -4746,6 +4758,23 @@ const ProfilModal = ({
               <input value={repo} onChange={(e) => onRepoChange(e.target.value.trim())} placeholder="compte/etudes"
                 className="f-field f-field-sm f-mono" style={{ maxWidth: 190, fontSize: 12.5 }} aria-label="Dépôt GitHub" autoCapitalize="off" autoCorrect="off" />
             </Ligne>
+          </div>
+        </section>
+
+        <section className="flex flex-col">
+          <TitreSection>Notifications</TitreSection>
+          <div className="f-box">
+            <Ligne label="Sur cet appareil">
+              {pushEtat === 'actif' || pushEtat === 'inactif'
+                ? <Switch on={pushEtat === 'actif'} onChange={(v) => (v ? onActiverNotifs() : onDesactiverNotifs())} label="Notifications sur cet appareil" />
+                : <span className="t-muted text-xs">{pushEtat === 'ecran' ? 'Depuis l’écran d’accueil' : pushEtat === 'refuse' ? 'Refusées dans les réglages' : pushEtat === 'attente' ? '…' : 'Indisponibles'}</span>}
+            </Ligne>
+            {pushEtat === 'actif' && (
+              <>
+                <Ligne label="Nouveaux mails"><Switch on={!notifs || notifs.mails !== false} onChange={(v) => onNotifsType('mails', v)} label="Nouveaux mails" /></Ligne>
+                <Ligne label="Cours ajoutés"><Switch on={!notifs || notifs.cours !== false} onChange={(v) => onNotifsType('cours', v)} label="Cours ajoutés" /></Ligne>
+              </>
+            )}
           </div>
         </section>
 
@@ -4920,6 +4949,26 @@ function AppInner() {
 
   const montrer = (msg) => { setToast(msg); setTimeout(() => setToast(t => (t === msg ? '' : t)), 3200); };
 
+  // ===== Notifications (Web Push envoyées par le robot) =====
+  // actif | inactif | ecran (iPhone : ouvrir depuis l'écran d'accueil) | refuse | indispo | attente
+  const [pushEtat, setPushEtat] = useState('attente');
+  const lirePushEtat = useCallback(async () => {
+    try {
+      const support = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+      if (!support) {
+        const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        const app = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+        setPushEtat(ios && !app ? 'ecran' : 'indispo');
+        return;
+      }
+      if (Notification.permission === 'denied') { setPushEtat('refuse'); return; }
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      setPushEtat(sub && Notification.permission === 'granted' ? 'actif' : 'inactif');
+    } catch { setPushEtat('indispo'); }
+  }, []);
+  useEffect(() => { lirePushEtat(); }, [lirePushEtat]);
+
   // Le plus récent des deux l'emporte (champ savedAt)
   const adopter = (distant) => {
     if (!distant) return false;
@@ -4932,6 +4981,62 @@ function AppInner() {
     }
     return false;
   };
+
+  // Clé publique VAPID (base64url) → octets attendus par pushManager.subscribe
+  const octetsCle = (b64) => {
+    const s = String(b64 || '').replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(s + '='.repeat((4 - (s.length % 4)) % 4));
+    return Uint8Array.from(bin, ch => ch.charCodeAt(0));
+  };
+  const nomAppareil = () => {
+    const ua = navigator.userAgent || '';
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/iPad/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/Android/.test(ua)) return 'Android';
+    if (/Mac/.test(ua)) return 'Mac';
+    if (/Windows/.test(ua)) return 'Windows';
+    return 'Navigateur';
+  };
+  const activerNotifs = async () => {
+    const cle = edtDistant && edtDistant.push && edtDistant.push.cle;
+    if (!cle) { montrer('Disponible après la prochaine mise à jour de l’EDT'); return; }
+    try {
+      // Demandée tout de suite : Safari exige que la demande suive directement le geste
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') { setPushEtat(permission === 'denied' ? 'refuse' : 'inactif'); return; }
+      const reg = (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.register('./sw.js'));
+      await navigator.serviceWorker.ready;
+      const octets = octetsCle(cle);
+      let sub = await reg.pushManager.getSubscription();
+      const actuelle = sub && sub.options && sub.options.applicationServerKey ? new Uint8Array(sub.options.applicationServerKey) : null;
+      if (sub && (!actuelle || actuelle.length !== octets.length || actuelle.some((x, i) => x !== octets[i]))) { await sub.unsubscribe(); sub = null; }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: octets });
+      const j = sub.toJSON();
+      commit(d => {
+        const n = d.notifs || {};
+        const autres = (n.abonnements || []).filter(a => a && a.endpoint !== j.endpoint);
+        return { ...d, notifs: { ...n, abonnements: [...autres, { endpoint: j.endpoint, keys: j.keys, appareil: nomAppareil(), le: new Date().toISOString() }].slice(-6) } };
+      });
+      setPushEtat('actif');
+      montrer('Notifications activées');
+    } catch (e) {
+      montrer('Notifications impossibles sur cet appareil');
+      lirePushEtat();
+    }
+  };
+  const desactiverNotifs = async () => {
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg && await reg.pushManager.getSubscription();
+      if (sub) {
+        const fin = sub.endpoint;
+        await sub.unsubscribe();
+        commit(d => ({ ...d, notifs: { ...(d.notifs || {}), abonnements: ((d.notifs && d.notifs.abonnements) || []).filter(a => a && a.endpoint !== fin) } }));
+      }
+    } catch { /* déjà désabonné */ }
+    setPushEtat('inactif');
+  };
+  const notifsType = (type, v) => commit(d => ({ ...d, notifs: { ...(d.notifs || {}), [type]: v } }));
 
   const chargerGist = async (token = gistToken, id = gistId) => {
     setSyncStatus('loading'); setSyncError('');
@@ -5068,6 +5173,34 @@ function AppInner() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pret, cours, data.gea, data.semestres, data.ressources, data.examensIgnores]);
+
+  // Ouverture depuis une notification : #vue=mails au lancement, ou message du service worker
+  const chargerRef = useRef(null);
+  chargerRef.current = chargerGist;
+  useEffect(() => { if (showProfil) lirePushEtat(); }, [showProfil, lirePushEtat]);
+  useEffect(() => {
+    const lireVue = () => {
+      const h = window.location.hash || '';
+      if (!h.startsWith('#vue=')) return;
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      const vue = decodeURIComponent(h.slice(5));
+      if (NAV.some(n => n.id === vue)) goTo(vue);
+    };
+    lireVue();
+    window.addEventListener('hashchange', lireVue);
+    const surMessage = (e) => {
+      const d = e.data || {};
+      if (d.type !== 'ouvrir') return;
+      if (d.vue && NAV.some(n => n.id === d.vue)) goTo(d.vue);
+      if (chargerRef.current) chargerRef.current();
+    };
+    if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', surMessage);
+    return () => {
+      window.removeEventListener('hashchange', lireVue);
+      if ('serviceWorker' in navigator) navigator.serviceWorker.removeEventListener('message', surMessage);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Import envoyé par le favori (#import=…), appliqué une fois les données à jour
   const [importRecu, setImportRecu] = useState(null);
@@ -5385,6 +5518,7 @@ function AppInner() {
           onConnect={connectGist} onDisconnect={disconnectGist} onForceSync={() => chargerGist()}
           repo={repo} onRepoChange={setRepo} edtMaj={edtDistant?.majLe} geaMaj={data.gea?.majLe} onCopierFavori={copierFavori} groupes={perso}
           obsidian={data.obsidian} onObsidian={() => { setShowProfil(false); setConfigObs(true); }}
+          pushEtat={pushEtat} notifs={data.notifs} onActiverNotifs={activerNotifs} onDesactiverNotifs={desactiverNotifs} onNotifsType={notifsType}
         />
         {configObs && (
           <ObsidianConfig initial={data.obsidian} onClose={() => setConfigObs(false)}
