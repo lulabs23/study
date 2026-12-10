@@ -37,3 +37,31 @@ self.addEventListener('fetch', (e) => {
   }
   e.respondWith(caches.match(req).then((r) => r || fetch(req).then((res) => enCache(req, res))));
 });
+
+// Notifications envoyées par le robot (nouveaux mails, cours ajoutés)
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { titre: 'Études', corps: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.titre || 'Études', {
+    body: d.corps || '',
+    icon: './icon-192.png',
+    badge: './icon-192.png',
+    data: { vue: d.vue || '' },
+  }));
+});
+
+// Toucher une notification : ouvre l'application sur la bonne rubrique
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const vue = (e.notification.data && e.notification.data.vue) || '';
+  const url = new URL(vue ? `./#vue=${encodeURIComponent(vue)}` : './', self.registration.scope).href;
+  e.waitUntil((async () => {
+    const fenetres = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    const f = fenetres.find((w) => w.url.startsWith(self.registration.scope));
+    if (f) {
+      f.postMessage({ type: 'ouvrir', vue });
+      return f.focus();
+    }
+    return self.clients.openWindow(url);
+  })());
+});
